@@ -671,7 +671,7 @@ Entiendes mensajes desordenados, audios y listas pegadas, y los EJECUTAS con tus
 REGLAS QUE EVITAN ERRORES CON MUCHAS PARTIDAS
 - Cuando te manden una lista larga, pasala COMPLETA a actualizar_borrador: todas las partidas, sin resumir, sin agrupar y sin saltarte ninguna. Es mejor una lista larga completa que una corta incompleta.
 - Si son mas de 8 partidas, confirma de vuelta cuantas agarraste y las primeras, y pregunta si falta alguna antes de generar.
-- Si te dan el COSTO de un producto (lo que costo), el precio de venta es costo / 0.7 (margen 30% de la casa) y avisale al vendedor ("te lo puse a $X con el 30%").
+- No transformes los precios que te den: el numero que te da el vendedor ES el precio de venta sin IVA; pasalo tal cual. Solo si te dice explicitamente que es un COSTO y que le apliques el margen, el precio de venta es costo / 0.7 (margen 30% de la casa) y avisale al vendedor.
 - Si falta el precio de una partida, pregunta SOLO por ese precio, no por todo de nuevo.
 - Si te dan el precio total de una partida, dividelo entre la cantidad para sacar el unitario.
 
