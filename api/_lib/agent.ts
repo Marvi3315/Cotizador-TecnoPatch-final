@@ -1,6 +1,7 @@
 import { reserveQuoteNumber } from './quoteNumber.js';
 import { buildQuotePdfBuffer } from './quotePdf.js';
-import { adoptPendingPhotos, createReportDoc, REPORT_DEFAULT_PROVIDER } from './reports.js';
+import { adoptPendingPhotos, balanceOf, createReportDoc, isInternal, normalizeReportDoc, paidOf, REPORT_DEFAULT_PROVIDER, REPORT_KINDS, statusOf, withPayment } from './reports.js';
+import { buildReportPdfBuffer } from './reportPdf.js';
 
 // =====================================================================
 // Agente de Nova: herramientas reales sobre el cotizador + loop de LLM
@@ -152,9 +153,10 @@ const teamMessage = (who: string, action: string, d: any): string => {
   if (action === 'editar_cotizacion') return `✏️ ${who} modifico la cotizacion ${d.folio}.`;
   if (action === 'cambiar_estatus') return `🔄 ${who} cambio ${d.folio} de ${d.de} a ${d.a}.`;
   if (action === 'registrar_reporte') return `🛠️ ${who} registro el reporte ${d.folio}: ${d.cliente} (${d.servicio}), proveedor ${d.proveedor}, cobro ${mxn(d.cobro)}.`;
+  if (action === 'registrar_pago_reporte') return `💵 ${who} registro un abono de ${mxn(d.monto)} en ${d.folio} (${d.cliente}). Saldo: ${mxn(d.saldo)}.`;
   if (action === 'eliminar_reporte') return `🗑️ ${who} elimino el reporte ${d.folio} (${d.cliente}).`;
   if (action === 'modificar_reporte') return `✏️ ${who} modifico el reporte ${d.folio}.`;
-  if (action === 'marcar_reportes_pagados') return `💵 ${who} marco ${d.n} reporte(s) de ${d.proveedor || 'proveedores'} como pagados (${mxn(d.total)}).`;
+  if (action === 'marcar_reportes_pagados') return `💵 ${who} marco ${d.n} reporte(s) de ${d.proveedor || 'proveedores'} liquidados (${mxn(d.total)}).`;
   if (action === 'agendar_cita') return `📅 ${who} agendo una cita con ${d.cliente} el ${d.fecha} a las ${d.hora}.`;
   if (action === 'modificar_cita') {
     const u = d.upd || {};
@@ -267,16 +269,18 @@ export const TOOLS: any[] = [
   { type: 'function', function: { name: 'ver_agenda', description: 'Consulta las citas/visitas de la agenda del CRM. Por defecto hoy y los proximos 7 dias. Fechas YYYY-MM-DD.', parameters: { type: 'object', properties: { desde: { type: 'string' }, hasta: { type: 'string' }, texto: { type: 'string', description: 'filtra por cliente/titulo' }, solo_mias: { type: 'boolean' }, incluir_canceladas: { type: 'boolean' } } } } },
   { type: 'function', function: { name: 'agendar_cita', description: 'Agenda una cita/visita en el CRM. Convierte fechas relativas (manana, el jueves) a YYYY-MM-DD y la hora a HH:MM de 24h. Si hay choque de horario avisa y no agenda salvo forzar=true.', parameters: { type: 'object', properties: { cliente: { type: 'string', description: 'nombre del cliente o empresa' }, cliente_id: { type: 'string' }, telefono: { type: 'string', description: 'solo si es cliente nuevo' }, fecha: { type: 'string' }, hora: { type: 'string' }, tipo: { type: 'string', enum: CITA_TIPOS }, titulo: { type: 'string' }, lugar: { type: 'string' }, notas: { type: 'string' }, forzar: { type: 'boolean' } }, required: ['cliente', 'fecha', 'hora'] } } },
   { type: 'function', function: { name: 'modificar_cita', description: 'Reagenda, cancela o marca como realizada una cita EXISTENTE (o cambia lugar/notas/tipo). NO aplica: pide "si" al vendedor (luego confirmar_accion). Identificala con cliente (+ fecha_actual si hay varias) o cita_id.', parameters: { type: 'object', properties: { cita_id: { type: 'string' }, cliente: { type: 'string' }, fecha_actual: { type: 'string' }, fecha: { type: 'string' }, hora: { type: 'string' }, estatus: { type: 'string', enum: CITA_ESTATUS }, tipo: { type: 'string', enum: CITA_TIPOS }, lugar: { type: 'string' }, notas: { type: 'string' }, titulo: { type: 'string' } } } } },
-  { type: 'function', function: { name: 'registrar_reporte', description: 'Registra un REPORTE DE SERVICIO (trabajo ya realizado por un proveedor como Felipe) en el CRM. Lo dicta el vendedor: cliente, servicio, descripcion, cantidad, cobro. Se guarda de inmediato (sin confirmacion) y devuelve el folio. Las fotos se agregan despues mandandolas por WhatsApp.', parameters: { type: 'object', properties: { cliente: { type: 'string' }, servicio: { type: 'string', description: 'Ej: Levantamiento a Cliente, CCTV / Camaras, Telefonia VoIP, Mantenimiento de Equipos, Cableado estructurado, Control de acceso, Redes / WiFi, Instalacion, Soporte tecnico' }, descripcion: { type: 'string' }, cantidad: { type: 'number' }, unidad: { type: 'string', description: 'camaras, equipos, horas...' }, proveedor: { type: 'string', description: 'quien hizo el trabajo; por defecto Felipe' }, cobro: { type: 'number', description: 'monto en MXN del servicio (puede ser negativo para descuentos)' }, fecha: { type: 'string', description: 'YYYY-MM-DD; por defecto hoy' }, estado: { type: 'string', enum: ['Pendiente', 'Pagado'] }, notas: { type: 'string' } }, required: ['cliente', 'servicio'] } } },
-  { type: 'function', function: { name: 'ver_reportes', description: 'Consulta reportes de servicio y totales (pendiente de pago / pagado). Por defecto el mes actual. mes en formato YYYY-MM o "todos".', parameters: { type: 'object', properties: { mes: { type: 'string' }, proveedor: { type: 'string' }, estado: { type: 'string', enum: ['Pendiente', 'Pagado'] }, texto: { type: 'string', description: 'filtra por cliente/servicio/folio' } } } } },
-  { type: 'function', function: { name: 'modificar_reporte', description: 'Cambia un reporte EXISTENTE (cobro, estado, fecha, cliente, servicio, descripcion, cantidad, proveedor). NO aplica: pide "si" al vendedor (luego confirmar_accion). Usa folio (REP-0007) o, si no lo dan, el ultimo reporte creado.', parameters: { type: 'object', properties: { folio: { type: 'string' }, cliente: { type: 'string' }, servicio: { type: 'string' }, descripcion: { type: 'string' }, cantidad: { type: 'number' }, unidad: { type: 'string' }, proveedor: { type: 'string' }, cobro: { type: 'number' }, fecha: { type: 'string' }, estado: { type: 'string', enum: ['Pendiente', 'Pagado'] }, notas: { type: 'string' } } } } },
+  { type: 'function', function: { name: 'registrar_reporte', description: 'Registra un REPORTE DE SERVICIO (trabajo ya realizado por un proveedor como Felipe) en el CRM. Lo dicta el vendedor: cliente, servicio, descripcion, cantidad, cobro. Se guarda de inmediato (sin confirmacion) y devuelve el folio. Las fotos se agregan despues mandandolas por WhatsApp.', parameters: { type: 'object', properties: { cliente: { type: 'string' }, servicio: { type: 'string', description: 'Ej: Levantamiento a Cliente, CCTV / Camaras, Telefonia VoIP, Mantenimiento de Equipos, Cableado estructurado, Control de acceso, Redes / WiFi, Instalacion, Soporte tecnico' }, descripcion: { type: 'string' }, cantidad: { type: 'number' }, unidad: { type: 'string', description: 'camaras, equipos, horas...' }, proveedor: { type: 'string', description: 'quien hizo el trabajo; por defecto Felipe' }, cobro: { type: 'number', description: 'monto en MXN del servicio (puede ser negativo para descuentos)' }, fecha: { type: 'string', description: 'YYYY-MM-DD; por defecto hoy' }, estado: { type: 'string', enum: ['Pendiente', 'Pagado'] }, anticipo: { type: 'number', description: 'monto ya pagado al proveedor (anticipo/abono) al registrar' }, tipo: { type: 'string', enum: ['Servicio', 'Favor', 'Compensación'], description: 'Servicio (default, se cobra/paga) o movimiento interno: Favor o Compensación (no se cobra)' }, notas: { type: 'string' } }, required: ['cliente', 'servicio'] } } },
+  { type: 'function', function: { name: 'ver_reportes', description: 'Consulta reportes de servicio y totales (pendiente de pago / pagado). Por defecto el mes actual. mes en formato YYYY-MM o "todos".', parameters: { type: 'object', properties: { mes: { type: 'string' }, proveedor: { type: 'string' }, estado: { type: 'string', enum: ['Pendiente', 'Parcial', 'Pagado'], description: 'Parcial = con abonos y saldo' }, tipo: { type: 'string', enum: ['Servicio', 'Favor', 'Compensación'] }, texto: { type: 'string', description: 'filtra por cliente/servicio/folio' } } } } },
+  { type: 'function', function: { name: 'modificar_reporte', description: 'Cambia un reporte EXISTENTE (cobro, estado, fecha, cliente, servicio, descripcion, cantidad, proveedor). NO aplica: pide "si" al vendedor (luego confirmar_accion). Usa folio (REP-0007) o, si no lo dan, el ultimo reporte creado.', parameters: { type: 'object', properties: { folio: { type: 'string' }, cliente: { type: 'string' }, servicio: { type: 'string' }, descripcion: { type: 'string' }, cantidad: { type: 'number' }, unidad: { type: 'string' }, proveedor: { type: 'string' }, cobro: { type: 'number' }, fecha: { type: 'string' }, estado: { type: 'string', enum: ['Pendiente', 'Pagado'], description: 'Pagado = liquida el saldo; Pendiente = borra los abonos' }, tipo: { type: 'string', enum: ['Servicio', 'Favor', 'Compensación'] }, notas: { type: 'string' } } } } },
   { type: 'function', function: { name: 'marcar_reportes_pagados', description: 'Marca como Pagado los reportes PENDIENTES de un proveedor (y mes opcional, o una lista de folios). NO aplica: muestra cuantos y el total, y pide "si" (luego confirmar_accion).', parameters: { type: 'object', properties: { proveedor: { type: 'string' }, mes: { type: 'string', description: 'YYYY-MM' }, folios: { type: 'array', items: { type: 'string' } } } } } },
+  { type: 'function', function: { name: 'registrar_pago_reporte', description: 'Registra un ANTICIPO o ABONO pagado al proveedor en un reporte existente (pagos parciales). NO aplica: muestra cuanto llevaba, el abono y el saldo que queda, y pide "si" (luego confirmar_accion). Usa folio o, si no lo dan, el ultimo reporte creado.', parameters: { type: 'object', properties: { folio: { type: 'string' }, monto: { type: 'number', description: 'MXN pagados' }, fecha: { type: 'string', description: 'YYYY-MM-DD; por defecto hoy' }, nota: { type: 'string' } }, required: ['monto'] } } },
+  { type: 'function', function: { name: 'enviar_pdf_reporte', description: 'Manda por WhatsApp el PDF de un reporte de servicio (con fotos, firma y datos). version cliente (default, sin cobros) o interno (con proveedor, cobro, pagado y saldo). Usa folio o el ultimo reporte creado.', parameters: { type: 'object', properties: { folio: { type: 'string' }, version: { type: 'string', enum: ['cliente', 'interno'] } } } } },
   { type: 'function', function: { name: 'eliminar_reporte', description: 'Elimina un reporte de servicio (y sus fotos). Sirve para borrar duplicados o pruebas. NO aplica: pide "si" al vendedor (luego confirmar_accion). Usa folio (REP-0007) o, si no lo dan, el ultimo reporte creado.', parameters: { type: 'object', properties: { folio: { type: 'string' } } } } }
 ];
 
 
-const REPORT_TOOLS = ['registrar_reporte', 'ver_reportes', 'modificar_reporte', 'marcar_reportes_pagados', 'eliminar_reporte', 'buscar_clientes', 'confirmar_accion', 'cancelar_accion'];
-const REPORT_RE = /reporte|elimin|borra|anula|cobro|felipe|levantamiento|mantenimiento|hicimos|realizamos|trabajamos|trabajo (en|con|de|para)|servicio (en|con|de|para|realizado)|pagad|liquid|por pagar|pendiente de pago|proveedor/;
+const REPORT_TOOLS = ['registrar_reporte', 'ver_reportes', 'modificar_reporte', 'marcar_reportes_pagados', 'eliminar_reporte', 'registrar_pago_reporte', 'enviar_pdf_reporte', 'buscar_clientes', 'confirmar_accion', 'cancelar_accion'];
+const REPORT_RE = /reporte|rep-?\d|abono|anticipo|fue un favor|es un favor|como favor|favor interno|compensa|saldo|le pague|pague|elimin|borra|anula|cobro|felipe|levantamiento|mantenimiento|hicimos|realizamos|trabajamos|trabajo (en|con|de|para)|servicio (en|con|de|para|realizado)|pagad|liquid|por pagar|pendiente de pago|proveedor/;
 const AGENDA_TOOLS = ['ver_agenda', 'agendar_cita', 'modificar_cita', 'buscar_clientes', 'confirmar_accion', 'cancelar_accion'];
 const AGENDA_RE = /\bcitas?\b|agend|reagend|reunion|junta|visita|calendario|que tengo|manana|pasado manana|esta semana|proxima semana|lunes|martes|miercoles|jueves|viernes|sabado|domingo|a las \d|recuerdame/;
 const CORE_TOOLS = ['actualizar_borrador', 'crear_cotizacion', 'buscar_clientes', 'listar_clientes'];
@@ -440,7 +444,7 @@ const planCita = async (ctx: AgentCtx, a: any): Promise<Mutation> => {
 // ---------------- Reportes de servicio ----------------
 const REPORT_STATUS = ['Pendiente', 'Pagado'];
 const normFolio = (f: any) => { const m = String(f || '').match(/(\d+)/); return m ? `REP-${String(Number(m[1])).padStart(4, '0')}` : ''; };
-const reportLine = (r: any) => ({ folio: r.folio, fecha: r.date, cliente: r.clientName, servicio: r.service, cantidad: r.quantity, unidad: r.unit || '', proveedor: r.provider, cobro: r.cobro, estado: r.status, fotos: r.photoCount || 0 });
+const reportLine = (r: any) => ({ folio: r.folio, fecha: r.date, cliente: r.clientName, servicio: r.service, cantidad: r.quantity, unidad: r.unit || '', proveedor: r.provider, tipo: r.kind || 'Servicio', cobro: r.cobro, pagado: paidOf(r), saldo: balanceOf(r), estado: statusOf(r), fotos: r.photoCount || 0 });
 
 const planReporte = async (ctx: AgentCtx, a: any): Promise<Mutation> => {
   let folio = normFolio(a.folio);
@@ -460,18 +464,26 @@ const planReporte = async (ctx: AgentCtx, a: any): Promise<Mutation> => {
   if (a.proveedor) upd.provider = String(a.proveedor).trim();
   if (a.cobro !== undefined && a.cobro !== null) { const c = Number(a.cobro); if (!Number.isFinite(c)) return { error: 'Cobro invalido.' }; upd.cobro = round2(c); }
   if (a.notas !== undefined) upd.notes = String(a.notas).trim();
-  if (a.estado) {
-    if (!REPORT_STATUS.includes(a.estado)) return { error: 'Estado invalido: Pendiente o Pagado.' };
-    upd.status = a.estado; upd.paidDate = a.estado === 'Pagado' ? (r.paidDate || todayMx()) : '';
+  if (a.tipo) {
+    if (!REPORT_KINDS.includes(a.tipo)) return { error: 'Tipo invalido: Servicio, Favor o Compensación.' };
+    upd.kind = a.tipo;
   }
-  if (!Object.keys(upd).length) return { error: 'No me dijiste que cambiar del reporte.' };
+  if (a.estado && !REPORT_STATUS.includes(a.estado)) return { error: 'Estado invalido: Pendiente o Pagado.' };
+  if (!Object.keys(upd).length && !a.estado) return { error: 'No me dijiste que cambiar del reporte.' };
   if (upd.clientName && upd.clientName !== r.clientName) upd.clientId = '';
+  // Estado: Pagado liquida el saldo con un abono; Pendiente borra los abonos. Despues todo se recalcula.
+  let next: any = { ...r, ...upd };
+  if (a.estado === 'Pagado') { const bal = balanceOf(normalizeReportDoc(next)); next = bal > 0.004 ? withPayment(next, bal, todayMx(), 'Liquidacion') : normalizeReportDoc(next); }
+  else if (a.estado === 'Pendiente') next = normalizeReportDoc({ ...next, payments: [], status: 'Pendiente' });
+  else next = normalizeReportDoc(next);
+  const final = { ...upd, kind: next.kind, payments: next.payments, status: next.status, paidDate: next.paidDate };
   const cambios: any = {};
   for (const k of Object.keys(upd)) if (k !== 'paidDate' && k !== 'clientId') cambios[k] = { de: r[k] ?? '', a: upd[k] };
+  if (next.status !== statusOf(r)) cambios.estado = { de: statusOf(r), a: next.status };
   return {
-    preview: { reporte: reportLine(r), cambios },
+    preview: { reporte: reportLine(r), cambios, saldo_despues: balanceOf(next) },
     commit: async () => {
-      await ref.set({ ...upd, updatedAt: new Date().toISOString(), updatedBy: ctx.senderName }, { merge: true });
+      await ref.set({ ...final, updatedAt: new Date().toISOString(), updatedBy: ctx.senderName }, { merge: true });
       await audit(ctx, 'modificar_reporte', { folio, upd });
       return { aplicado: true, mensaje: `Listo, actualice el reporte ${folio} de ${upd.clientName || r.clientName}.` };
     }
@@ -483,21 +495,48 @@ const planPagos = async (ctx: AgentCtx, a: any): Promise<Mutation> => {
   const folios = new Set((a.folios || []).map(normFolio).filter(Boolean));
   const prov = norm(a.proveedor);
   const mes = /^\d{4}-\d{2}$/.test(String(a.mes || '')) ? a.mes : '';
-  if (!folios.size && !prov) return { error: 'Dime de que proveedor (por ejemplo Felipe) o que folios marco como pagados.' };
+  if (!folios.size && !prov) return { error: 'Dime de que proveedor (por ejemplo Felipe) o que folios liquido.' };
   const rows = snap.docs.map((d: any) => ({ ref: d.ref, ...d.data() }))
-    .filter((r: any) => r.status === 'Pendiente')
+    .filter((r: any) => !isInternal(r) && balanceOf(r) > 0.004)
     .filter((r: any) => (folios.size ? folios.has(r.folio) : norm(r.provider).includes(prov)))
     .filter((r: any) => !mes || String(r.date || '').startsWith(mes))
     .sort((x: any, y: any) => String(x.date).localeCompare(String(y.date)));
-  if (!rows.length) return { error: 'No hay reportes pendientes con ese filtro.' };
-  const total = round2(rows.reduce((s: number, r: any) => s + (Number(r.cobro) || 0), 0));
+  if (!rows.length) return { error: 'No hay reportes con saldo pendiente con ese filtro.' };
+  const total = round2(rows.reduce((s: number, r: any) => s + balanceOf(r), 0));
   return {
-    preview: { cantidad: rows.length, total, proveedor: a.proveedor || '', mes, folios: rows.slice(0, 15).map((r: any) => `${r.folio} ${r.clientName} ${money(r.cobro)}`), hay_mas: rows.length > 15 },
+    preview: { cantidad: rows.length, total_saldo: total, proveedor: a.proveedor || '', mes, folios: rows.slice(0, 15).map((r: any) => `${r.folio} ${r.clientName} saldo ${money(balanceOf(r))}`), hay_mas: rows.length > 15 },
     commit: async () => {
       const now = new Date().toISOString();
-      await Promise.all(rows.map((r: any) => r.ref.set({ status: 'Pagado', paidDate: todayMx(), updatedAt: now, updatedBy: ctx.senderName }, { merge: true })));
+      await Promise.all(rows.map((r: any) => {
+        const { ref, ...doc } = r; const n = withPayment(doc, balanceOf(doc), todayMx(), 'Liquidacion');
+        return ref.set({ payments: n.payments, status: n.status, paidDate: n.paidDate, kind: n.kind, updatedAt: now, updatedBy: ctx.senderName }, { merge: true });
+      }));
       await audit(ctx, 'marcar_reportes_pagados', { n: rows.length, total, proveedor: a.proveedor || '' });
-      return { aplicado: true, mensaje: `Listo, marque ${rows.length} reporte(s) como pagados por ${money(total)}.` };
+      return { aplicado: true, mensaje: `Listo, liquide ${rows.length} reporte(s) por ${money(total)}.` };
+    }
+  };
+};
+
+const planPagoReporte = async (ctx: AgentCtx, a: any): Promise<Mutation> => {
+  let folio = normFolio(a.folio);
+  if (!folio && ctx.state.lastReport && Date.now() - ctx.state.lastReport.at < 6 * 3600 * 1000) folio = ctx.state.lastReport.folio;
+  if (!folio) return { error: 'Dime el folio del reporte (por ejemplo REP-0007).' };
+  const monto = Number(a.monto);
+  if (!Number.isFinite(monto) || monto === 0) return { error: 'Dime cuanto se pago (monto en pesos).' };
+  const fecha = a.fecha ? String(a.fecha) : todayMx();
+  if (!validDate(fecha)) return { error: 'Fecha invalida, usa YYYY-MM-DD.' };
+  const ref = ctx.db.collection('serviceReports').doc(folio);
+  const snap = await ref.get();
+  if (!snap.exists) return { error: `No encontre el reporte ${folio}.` };
+  const r = snap.data();
+  if (isInternal(r)) return { error: `El reporte ${folio} es un ${r.kind} (interno): no lleva pagos.` };
+  const next = withPayment(r, monto, fecha, String(a.nota || '').trim());
+  return {
+    preview: { reporte: reportLine(r), abono: monto, fecha, pagado_despues: paidOf(next), saldo_despues: balanceOf(next), estado_despues: next.status, aviso: balanceOf(next) < -0.004 ? 'El abono es mayor al cobro del reporte.' : '' },
+    commit: async () => {
+      await ref.set({ payments: next.payments, status: next.status, paidDate: next.paidDate, updatedAt: new Date().toISOString(), updatedBy: ctx.senderName }, { merge: true });
+      await audit(ctx, 'registrar_pago_reporte', { folio, cliente: r.clientName, monto, saldo: balanceOf(next) });
+      return { aplicado: true, mensaje: `Listo, registre el abono de ${money(monto)} en ${folio}. ${balanceOf(next) > 0.004 ? `Queda un saldo de ${money(balanceOf(next))}.` : 'Quedo liquidado.'}` };
     }
   };
 };
@@ -523,7 +562,7 @@ const planEliminarReporte = async (ctx: AgentCtx, a: any): Promise<Mutation> => 
   };
 };
 
-const MUTATORS: Record<string, (ctx: AgentCtx, a: any) => Promise<Mutation>> = { editar_cotizacion: planEdit, cambiar_estatus: planStatus, modificar_cita: planCita, modificar_reporte: planReporte, marcar_reportes_pagados: planPagos, eliminar_reporte: planEliminarReporte };
+const MUTATORS: Record<string, (ctx: AgentCtx, a: any) => Promise<Mutation>> = { editar_cotizacion: planEdit, cambiar_estatus: planStatus, modificar_cita: planCita, modificar_reporte: planReporte, marcar_reportes_pagados: planPagos, eliminar_reporte: planEliminarReporte, registrar_pago_reporte: planPagoReporte };
 
 export const executeTool = async (ctx: AgentCtx, name: string, a: any): Promise<any> => {
   const { db, state } = ctx;
@@ -704,7 +743,8 @@ export const executeTool = async (ctx: AgentCtx, name: string, a: any): Promise<
       if (fecha > addDaysIso(hoy, 1)) return { error: `La fecha ${fecha} es futura (hoy es ${hoy}). Confirma la fecha del servicio.` };
       const cobro = a.cobro === undefined || a.cobro === null || a.cobro === '' ? 0 : Number(a.cobro);
       if (!Number.isFinite(cobro)) return { error: 'Cobro invalido.' };
-      const estado = a.estado === 'Pagado' ? 'Pagado' : 'Pendiente';
+      const tipo = REPORT_KINDS.includes(a.tipo) ? a.tipo : 'Servicio';
+      const anticipo = Number(a.anticipo) > 0 ? round2(Number(a.anticipo)) : 0;
       const matches = await fuzzyClients(db, cliente);
       const top = matches[0];
       const client = top && top.score >= 0.99 && matches.filter((x: any) => x.score === top.score).length === 1 ? top.c : null;
@@ -712,15 +752,22 @@ export const executeTool = async (ctx: AgentCtx, name: string, a: any): Promise<
       const report = await createReportDoc(db, {
         date: fecha, clientId: client?.id || '', clientName: client ? (client.company || client.name) : cliente, service: servicio,
         description: String(a.descripcion || '').trim(), quantity: Number(a.cantidad) > 0 ? Number(a.cantidad) : 1, unit: String(a.unidad || '').trim(),
-        provider: String(a.proveedor || '').trim() || REPORT_DEFAULT_PROVIDER, cobro: round2(cobro), status: estado, paidDate: estado === 'Pagado' ? hoy : '',
+        provider: String(a.proveedor || '').trim() || REPORT_DEFAULT_PROVIDER, cobro: round2(cobro), kind: tipo, payments: [], status: 'Pendiente', paidDate: '',
         notes: String(a.notas || '').trim(), photoCount: 0, source: 'WhatsApp', createdBy: ctx.senderName, createdAt: now, updatedAt: now, updatedBy: ctx.senderName
       });
+      // pagos: "Pagado" liquida todo; "anticipo" deja un abono parcial
+      const pay = tipo !== 'Servicio' ? 0 : a.estado === 'Pagado' ? round2(cobro) : anticipo;
+      if (pay) {
+        const n = withPayment(report, pay, hoy, a.estado === 'Pagado' ? 'Liquidacion' : 'Anticipo');
+        await db.collection('serviceReports').doc(report.id).set({ payments: n.payments, status: n.status, paidDate: n.paidDate }, { merge: true });
+        Object.assign(report, { payments: n.payments, status: n.status, paidDate: n.paidDate });
+      } else if (tipo !== 'Servicio') { await db.collection('serviceReports').doc(report.id).set({ status: 'Pagado' }, { merge: true }); report.status = 'Pagado'; }
       const adopted = await adoptPendingPhotos(db, ctx.from, report.id);
       state.lastReport = { id: report.id, folio: report.folio, at: Date.now(), photos: adopted };
-      await audit(ctx, 'registrar_reporte', { folio: report.folio, cliente: report.clientName, servicio, proveedor: report.provider, cobro: report.cobro });
+      await audit(ctx, 'registrar_reporte', { folio: report.folio, cliente: report.clientName, servicio, proveedor: report.provider, cobro: report.cobro, tipo });
       return {
         registrado: true, reporte: reportLine({ ...report, photoCount: adopted }), cliente_en_crm: !!client, fotos_adjuntas: adopted,
-        instruccion: 'Confirma en 2-3 lineas cortas: folio, cliente, servicio (con cantidad si aplica), proveedor, cobro y estado. Dile que si tiene fotos del trabajo las mande ahora y las agregas a este reporte. Si el cobro es 0 pregunta si falta el monto. No ofrezcas mas cosas.'
+        instruccion: 'Confirma en 2-3 lineas cortas: folio, cliente, servicio (con cantidad si aplica), proveedor, tipo si es Favor o Compensacion (no se cobra), cobro y estado (si hay anticipo, cuanto lleva pagado y el saldo). Dile que si tiene fotos del trabajo las mande ahora y las agregas a este reporte. Si el cobro es 0 pregunta si falta el monto. No ofrezcas mas cosas.'
       };
     }
 
@@ -732,16 +779,34 @@ export const executeTool = async (ctx: AgentCtx, name: string, a: any): Promise<
       const rows = snap.docs.map((d: any) => ({ id: d.id, ...d.data() }))
         .filter((r: any) => !mes || String(r.date || '').startsWith(mes))
         .filter((r: any) => !prov || norm(r.provider).includes(prov))
-        .filter((r: any) => !a.estado || r.status === a.estado)
+        .filter((r: any) => !a.estado || (!isInternal(r) && statusOf(r) === a.estado))
+        .filter((r: any) => !a.tipo || (r.kind || 'Servicio') === a.tipo)
         .filter((r: any) => !term || term.split(' ').every((t: string) => norm(`${r.folio} ${r.clientName} ${r.service} ${r.description}`).includes(t)))
         .sort((x: any, y: any) => String(y.date).localeCompare(String(x.date)) || (Number(y.folioNum) || 0) - (Number(x.folioNum) || 0));
-      const sum = (f: (r: any) => boolean) => round2(rows.filter(f).reduce((s: number, r: any) => s + (Number(r.cobro) || 0), 0));
+      const real = rows.filter((r: any) => !isInternal(r));
+      const sum = (f: (r: any) => number) => round2(real.reduce((s: number, r: any) => s + f(r), 0));
       return {
-        filtro: { mes: mes || 'todos', proveedor: a.proveedor || '', estado: a.estado || '' },
-        total_reportes: rows.length, pendiente: sum((r: any) => r.status === 'Pendiente'), pagado: sum((r: any) => r.status === 'Pagado'), cobro_total: sum(() => true),
+        filtro: { mes: mes || 'todos', proveedor: a.proveedor || '', estado: a.estado || '', tipo: a.tipo || '' },
+        total_reportes: rows.length, internos_sin_cobro: rows.length - real.length,
+        cobro_total: sum((r: any) => Number(r.cobro) || 0), pagado: sum(paidOf), saldo_por_pagar: sum(balanceOf),
         reportes: rows.slice(0, 15).map(reportLine), hay_mas: rows.length > 15,
-        instruccion: 'Resume: cuantos reportes, total pendiente de pago y pagado, y una linea corta por reporte (folio, fecha, cliente, servicio, cobro, estado). Si hay_mas, avisa y ofrece filtrar. Sin negritas.'
+        instruccion: 'Resume: cuantos reportes, cobro total, lo ya pagado y el SALDO por pagar; una linea corta por reporte (folio, fecha, cliente, servicio, cobro, saldo si hay abonos, estado; marca Favor/Compensacion como internos sin cobro). Si hay_mas, avisa y ofrece filtrar. Sin negritas.'
       };
+    }
+
+    if (name === 'enviar_pdf_reporte') {
+      let folio = normFolio(a.folio);
+      if (!folio && state.lastReport && Date.now() - state.lastReport.at < 6 * 3600 * 1000) folio = state.lastReport.folio;
+      if (!folio) return { error: 'Dime el folio del reporte (por ejemplo REP-0007).' };
+      const snap = await db.collection('serviceReports').doc(folio).get();
+      if (!snap.exists) return { error: `No encontre el reporte ${folio}.` };
+      const r = snap.data();
+      const ph = await db.collection('serviceReportPhotos').where('reportId', '==', folio).get();
+      const photos = ph.docs.map((d: any) => d.data()).sort((x: any, y: any) => (x.at || 0) - (y.at || 0)).slice(0, 8);
+      const version = a.version === 'interno' ? 'interno' : 'cliente';
+      const buf = await buildReportPdfBuffer(normalizeReportDoc(r), photos, version);
+      await ctx.sendPdf(buf, `${folio}${version === 'interno' ? '_interno' : ''}.pdf`, `Reporte ${folio} de ${r.clientName}${version === 'interno' ? ' (uso interno)' : ''}.`);
+      return { enviado: true, folio, version, instruccion: 'Dile en una linea que ya le mandaste el PDF.' };
     }
 
     if (name === 'ver_agenda') {
@@ -862,9 +927,12 @@ AGENDA (CRM compartido)
 CONFIRMACIONES: nunca preguntes "¿confirmas?" por tu cuenta sin haber llamado antes la herramienta; llama la herramienta (modificar_/eliminar_/marcar_ ...) de inmediato y ella te devuelve el resumen para pedir el "si".
 
 REPORTES DE SERVICIO (trabajos ya hechos por proveedores como Felipe; sirven para llevar la contabilidad)
-- Si el vendedor te dicta o cuenta un trabajo realizado ("hoy Felipe hizo levantamiento en Coci-inox, 3 camaras, cobro 350"), usa registrar_reporte de inmediato: cliente y servicio son lo unico obligatorio; si falta alguno, preguntalo. Proveedor por defecto: Felipe. Estado por defecto: Pendiente (de pago). Fecha: hoy salvo que diga otra.
+- Si el vendedor te dicta o cuenta un trabajo realizado ("hoy Felipe hizo levantamiento en Coci-inox, 3 camaras, cobro 350"), usa registrar_reporte de inmediato: cliente y servicio son lo unico obligatorio; si falta alguno, preguntalo. Proveedor por defecto: Felipe. Fecha: hoy salvo que diga otra. Si dictan VARIOS trabajos en un mismo mensaje, llama registrar_reporte una vez por cada uno y resume al final todos los folios.
+- Tipo: "Servicio" por defecto (se cobra y se le paga al proveedor). Si dicen que es un favor o una compensacion, usa tipo Favor o Compensación: son movimientos internos sin cobro ni pagos.
+- Pagos al proveedor: el reporte nace Pendiente. Si dicen que ya pagaron todo, estado Pagado; si dejaron un anticipo, pasa anticipo con el monto. Abonos posteriores ("le di 200 a Felipe del REP-0003") con registrar_pago_reporte (muestra el saldo que queda y pide "si").
 - Tras registrar, confirma corto y dile que puede mandar las fotos del trabajo ahora mismo y las agregas al reporte.
-- Consultas ("cuanto le debo a Felipe", "reportes de noviembre") con ver_reportes. Cambios con modificar_reporte, borrar con eliminar_reporte (si lo piden: duplicados o pruebas) y pagos con marcar_reportes_pagados: piden "si" antes de aplicar.
+- Consultas ("cuanto le debo a Felipe", "reportes de noviembre") con ver_reportes (dice cobro total, pagado y saldo por pagar). Cambios con modificar_reporte, borrar con eliminar_reporte (si lo piden: duplicados o pruebas) y liquidar muchos con marcar_reportes_pagados: piden "si" antes de aplicar.
+- Si piden el PDF de un reporte ("mandame el PDF del REP-0007"), usa enviar_pdf_reporte (version cliente por defecto; interno solo si lo piden o hablan de cobros/contabilidad).
 - Un reporte NO es una cotizacion ni una cita: no los mezcles.
 
 IMAGENES/PDFS llegan como texto entre corchetes: extrae partidas y arma el borrador. No copies m2 salvo que lo pidan. Si los precios ya traen IVA, pregunta.

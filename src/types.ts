@@ -221,7 +221,9 @@ export interface InvoiceRecord {
 }
 
 // ---- Reportes de servicio (trabajos realizados por proveedores como Felipe) ----
-export type ServiceReportStatus = 'Pendiente' | 'Pagado';
+export type ServiceReportStatus = 'Pendiente' | 'Parcial' | 'Pagado';
+export type ServiceReportKind = 'Servicio' | 'Favor' | 'Compensación';
+export interface ServiceReportPayment { id: string; date: string; amount: number; note?: string }
 
 export interface ServiceReport {
   id: string; // = folio (REP-0001)
@@ -236,7 +238,9 @@ export interface ServiceReport {
   unit: string;
   provider: string;
   cobro: number; // puede ser negativo (descuentos / ajustes)
-  status: ServiceReportStatus;
+  status: ServiceReportStatus; // se calcula a partir de los abonos
+  kind?: ServiceReportKind; // Servicio (se cobra / se paga) o movimiento interno (Favor, Compensacion)
+  payments?: ServiceReportPayment[]; // abonos pagados al proveedor
   paidDate: string;
   notes: string;
   photoCount: number;

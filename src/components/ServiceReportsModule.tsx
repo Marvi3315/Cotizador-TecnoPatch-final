@@ -10,7 +10,8 @@ import {
   subscribeToReportPhotos, subscribeToServiceReports, fetchReportPhotos
 } from '../sharedStore';
 import { buildServiceReportPdf } from '../lib/reportPdf';
-import type { ClientRecord, ServiceReport, ServiceReportPhoto, ServiceReportStatus } from '../types';
+import { REPORT_KINDS, addPayment, balanceOf, isInternal, normalizeReport, paidOf, paymentsOf } from '../lib/reportMath';
+import type { ClientRecord, ServiceReport, ServiceReportKind, ServiceReportPhoto, ServiceReportStatus } from '../types';
 
 const DEFAULT_SERVICES = ['Levantamiento a Cliente', 'CCTV / Cámaras', 'Telefonía VoIP', 'Mantenimiento de Equipos', 'Cableado estructurado', 'Control de acceso', 'Redes / WiFi', 'Instalación', 'Soporte técnico', 'Otro'];
 const DEFAULT_PROVIDER = 'Felipe';
@@ -25,7 +26,7 @@ const dateLabel = (iso: string) => iso ? new Date(`${iso}T12:00:00`).toLocaleDat
 
 const blank = (): ServiceReport => ({
   id: '', folio: '', folioNum: 0, date: todayIso(), clientId: '', clientName: '', service: '', description: '', quantity: 1, unit: '', provider: DEFAULT_PROVIDER,
-  cobro: 0, status: 'Pendiente', paidDate: '', notes: '', photoCount: 0, source: 'CRM', createdBy: '', createdAt: '', updatedAt: '', updatedBy: ''
+  cobro: 0, status: 'Pendiente', kind: 'Servicio', payments: [], paidDate: '', notes: '', photoCount: 0, source: 'CRM', createdBy: '', createdAt: '', updatedAt: '', updatedBy: ''
 });
 
 // Reduce la foto (max 1600 px, JPG) hasta que quepa en un documento de Firestore
@@ -89,6 +90,9 @@ export function ServiceReportsModule({ clients, userName }: Props) {
   const [month, setMonth] = useState('Todos');
   const [provider, setProvider] = useState('Todos');
   const [status, setStatus] = useState<'Todos' | ServiceReportStatus>('Todos');
+  const [kindFilter, setKindFilter] = useState<'Todos' | ServiceReportKind>('Todos');
+  const [payAmount, setPayAmount] = useState('');
+  const [payDate, setPayDate] = useState(todayIso());
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [form, setForm] = useState<ServiceReport | null>(null);
   const [isNew, setIsNew] = useState(false);
@@ -111,47 +115,51 @@ export function ServiceReportsModule({ clients, userName }: Props) {
   const visible = reports.filter(r => {
     if (month !== 'Todos' && !(r.date || '').startsWith(month)) return false;
     if (provider !== 'Todos' && r.provider !== provider) return false;
-    if (status !== 'Todos' && r.status !== status) return false;
+    if (status !== 'Todos' && (isInternal(r) || r.status !== status)) return false;
+    if (kindFilter !== 'Todos' && (r.kind || 'Servicio') !== kindFilter) return false;
     const q = search.trim().toLowerCase();
     return !q || `${r.folio} ${r.clientName} ${r.service} ${r.description} ${r.provider}`.toLowerCase().includes(q);
   });
-  const visTotal = visible.reduce((s, r) => s + (r.cobro || 0), 0);
-  const visPending = visible.filter(r => r.status === 'Pendiente').reduce((s, r) => s + (r.cobro || 0), 0);
+  const billable = (rows: ServiceReport[]) => rows.filter(r => !isInternal(r));
+  const visTotal = billable(visible).reduce((s, r) => s + (r.cobro || 0), 0);
+  const visPending = billable(visible).reduce((s, r) => s + balanceOf(r), 0);
+  const visInternal = visible.length - billable(visible).length;
 
   const thisMonth = todayIso().slice(0, 7);
   const stats = useMemo(() => {
-    const pend = reports.filter(r => r.status === 'Pendiente');
-    const mRep = reports.filter(r => (r.date || '').startsWith(thisMonth));
+    const real = reports.filter(r => !isInternal(r));
+    const pend = real.filter(r => balanceOf(r) > 0.004);
+    const mRep = real.filter(r => (r.date || '').startsWith(thisMonth));
     return {
-      pending: pend.reduce((s, r) => s + (r.cobro || 0), 0), pendingCount: pend.length,
-      paidMonth: reports.filter(r => r.status === 'Pagado' && (r.paidDate || r.date || '').startsWith(thisMonth)).reduce((s, r) => s + (r.cobro || 0), 0),
+      pending: pend.reduce((s, r) => s + balanceOf(r), 0), pendingCount: pend.length,
+      paidMonth: real.reduce((s, r) => s + paymentsOf(r).filter(p => (p.date || '').startsWith(thisMonth)).reduce((x, p) => x + (Number(p.amount) || 0), 0), 0),
       monthCount: mRep.length, monthTotal: mRep.reduce((s, r) => s + (r.cobro || 0), 0)
     };
   }, [reports, thisMonth]);
 
   const byProvider = useMemo(() => {
     const map = new Map<string, { n: number; pend: number; paid: number }>();
-    for (const r of reports) {
+    for (const r of reports.filter(x => !isInternal(x))) {
       const k = r.provider || 'Sin proveedor';
       const e = map.get(k) || { n: 0, pend: 0, paid: 0 };
-      e.n++; if (r.status === 'Pendiente') e.pend += r.cobro || 0; else e.paid += r.cobro || 0;
+      e.n++; e.pend += balanceOf(r); e.paid += paidOf(r);
       map.set(k, e);
     }
     return [...map.entries()].sort((a, b) => b[1].pend - a[1].pend);
   }, [reports]);
   const byMonth = useMemo(() => {
     const map = new Map<string, { n: number; total: number; pend: number; paid: number }>();
-    for (const r of reports) {
+    for (const r of reports.filter(x => !isInternal(x))) {
       const k = (r.date || '').slice(0, 7); if (!k) continue;
       const e = map.get(k) || { n: 0, total: 0, pend: 0, paid: 0 };
-      e.n++; e.total += r.cobro || 0; if (r.status === 'Pendiente') e.pend += r.cobro || 0; else e.paid += r.cobro || 0;
+      e.n++; e.total += r.cobro || 0; e.pend += balanceOf(r); e.paid += paidOf(r);
       map.set(k, e);
     }
     return [...map.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 12);
   }, [reports]);
 
-  const openNew = () => { setForm({ ...blank() }); setIsNew(true); setQueued([]); };
-  const openEdit = (r: ServiceReport) => { setForm({ ...r }); setIsNew(false); setQueued([]); };
+  const openNew = () => { setPayAmount(''); setPayDate(todayIso()); setForm({ ...blank() }); setIsNew(true); setQueued([]); };
+  const openEdit = (r: ServiceReport) => { setForm(normalizeReport(r)); setIsNew(false); setQueued([]); };
   const patch = (p: Partial<ServiceReport>) => setForm(f => f ? { ...f, ...p } : f);
   const setClientText = (text: string) => {
     const c = clients.find(x => (x.company || x.name).toLowerCase() === text.trim().toLowerCase());
@@ -182,8 +190,10 @@ export function ServiceReportsModule({ clients, userName }: Props) {
     const now = new Date().toISOString();
     const base = {
       ...form, clientName: form.clientName.trim(), service: form.service.trim(), provider: form.provider.trim(), description: form.description.trim(), notes: form.notes.trim(),
-      quantity: Number(form.quantity) || 0, cobro: round2(form.cobro), paidDate: form.status === 'Pagado' ? (form.paidDate || todayIso()) : '', updatedAt: now, updatedBy: userName
+      quantity: Number(form.quantity) || 0, cobro: round2(form.cobro), updatedAt: now, updatedBy: userName
     };
+    const norm = normalizeReport(base);
+    Object.assign(base, { status: norm.status, paidDate: norm.paidDate, payments: norm.payments, kind: norm.kind });
     try {
       setSaving(true);
       if (isNew) {
@@ -210,8 +220,13 @@ export function ServiceReportsModule({ clients, userName }: Props) {
   const setPaid = async (rows: ServiceReport[], paid: boolean) => {
     try {
       const now = new Date().toISOString();
-      await Promise.all(rows.map(r => saveServiceReport({ ...r, status: paid ? 'Pagado' : 'Pendiente', paidDate: paid ? todayIso() : '', updatedAt: now, updatedBy: userName })));
-      toast.success(paid ? `${rows.length} marcado(s) como pagado` : `${rows.length} marcado(s) como pendiente`);
+      const targets = rows.filter(r => !isInternal(r));
+      if (!targets.length) { toast.info('Los favores y compensaciones no llevan pago.'); return; }
+      await Promise.all(targets.map(r => {
+        const next = paid ? (balanceOf(r) > 0.004 ? addPayment(r, balanceOf(r), todayIso(), 'Liquidacion') : r) : normalizeReport({ ...r, payments: [], status: 'Pendiente', paidDate: '' });
+        return saveServiceReport({ ...next, updatedAt: now, updatedBy: userName });
+      }));
+      toast.success(paid ? `${targets.length} liquidado(s)` : `${targets.length} marcado(s) como pendiente`);
       setSelected(new Set());
     } catch (e: any) { toast.error(`No se pudo actualizar: ${e?.message || e}`); }
   };
@@ -223,15 +238,15 @@ export function ServiceReportsModule({ clients, userName }: Props) {
 
   const exportCsv = (rows: ServiceReport[]) => {
     const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const head = ['Folio', 'Fecha', 'Cliente', 'Servicio', 'Descripcion', 'Cantidad', 'Unidad', 'Proveedor', 'Cobro', 'Estado', 'Fecha de pago', 'Fotos', 'Origen', 'Capturo'];
-    const lines = rows.map(r => [r.folio, r.date, r.clientName, r.service, r.description, r.quantity, r.unit, r.provider, r.cobro, r.status, r.paidDate, r.photoCount || 0, r.source, r.createdBy].map(esc).join(','));
+    const head = ['Folio', 'Fecha', 'Cliente', 'Servicio', 'Descripcion', 'Cantidad', 'Unidad', 'Proveedor', 'Tipo', 'Cobro', 'Pagado', 'Saldo', 'Estado', 'Fecha de pago', 'Fotos', 'Origen', 'Capturo'];
+    const lines = rows.map(r => [r.folio, r.date, r.clientName, r.service, r.description, r.quantity, r.unit, r.provider, r.kind || 'Servicio', r.cobro, paidOf(r), balanceOf(r), r.status, r.paidDate, r.photoCount || 0, r.source, r.createdBy].map(esc).join(','));
     const blob = new Blob(['﻿' + [head.map(esc).join(','), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob); const a = document.createElement('a');
     a.href = url; a.download = `reportes-servicio-${todayIso()}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
   const selRows = reports.filter(r => selected.has(r.id));
-  const selTotal = selRows.reduce((s, r) => s + (r.cobro || 0), 0);
+  const selTotal = selRows.reduce((s, r) => s + balanceOf(r), 0);
   const allVisibleSelected = visible.length > 0 && visible.every(r => selected.has(r.id));
 
   return (
@@ -270,10 +285,11 @@ export function ServiceReportsModule({ clients, userName }: Props) {
               <div className="relative flex-1"><Search size={14} className="absolute left-3 top-3 text-slate-400" /><Input className="pl-9" placeholder="Buscar cliente, servicio, folio..." value={search} onChange={e => setSearch(e.target.value)} /></div>
               <select className={selectCls + ' lg:max-w-[170px]'} value={month} onChange={e => setMonth(e.target.value)}><option value="Todos">Todos los meses</option>{months.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}</select>
               <select className={selectCls + ' lg:max-w-[170px]'} value={provider} onChange={e => setProvider(e.target.value)}><option value="Todos">Todos los proveedores</option>{providers.map(p => <option key={p} value={p}>{p}</option>)}</select>
-              <select className={selectCls + ' lg:max-w-[150px]'} value={status} onChange={e => setStatus(e.target.value as any)}><option value="Todos">Todos los estados</option><option value="Pendiente">Pendiente</option><option value="Pagado">Pagado</option></select>
+              <select className={selectCls + ' lg:max-w-[150px]'} value={status} onChange={e => setStatus(e.target.value as any)}><option value="Todos">Todos los estados</option><option value="Pendiente">Pendiente</option><option value="Parcial">Con abonos</option><option value="Pagado">Pagado</option></select>
+              <select className={selectCls + ' lg:max-w-[150px]'} value={kindFilter} onChange={e => setKindFilter(e.target.value as any)}><option value="Todos">Todos los tipos</option>{REPORT_KINDS.map(k => <option key={k} value={k}>{k}</option>)}</select>
             </div>
             <div className="flex flex-wrap gap-2 justify-between items-center">
-              <p className="text-xs text-slate-500">{visible.length} reportes · total {mxn(visTotal)} · pendiente <b className="text-amber-600">{mxn(visPending)}</b></p>
+              <p className="text-xs text-slate-500">{visible.length} reportes · total {mxn(visTotal)} · por pagar <b className="text-amber-600">{mxn(visPending)}</b>{visInternal > 0 && <> · {visInternal} interno(s)</>}</p>
               <div className="flex gap-2">
                 <Button variant="outline" onClick={() => exportCsv(visible)} disabled={!visible.length}><Download size={14} className="mr-2" />Excel (CSV)</Button>
                 <Button onClick={openNew}><Plus size={14} className="mr-2" />Nuevo reporte</Button>
@@ -281,9 +297,9 @@ export function ServiceReportsModule({ clients, userName }: Props) {
             </div>
             {selected.size > 0 && (
               <div className="flex flex-wrap items-center gap-2 rounded-lg bg-blue-50 border border-blue-100 p-2 text-sm">
-                <b>{selected.size} seleccionado(s) · {mxn(selTotal)}</b>
-                <Button size="sm" onClick={() => setPaid(selRows, true)}><Wallet size={13} className="mr-1" />Marcar pagados</Button>
-                <Button size="sm" variant="outline" onClick={() => setPaid(selRows, false)}>Marcar pendientes</Button>
+                <b>{selected.size} seleccionado(s) · saldo {mxn(selTotal)}</b>
+                <Button size="sm" onClick={() => setPaid(selRows, true)}><Wallet size={13} className="mr-1" />Liquidar saldo</Button>
+                <Button size="sm" variant="outline" onClick={() => setPaid(selRows, false)}>Borrar abonos</Button>
                 <Button size="sm" variant="outline" onClick={() => exportCsv(selRows)}>CSV de la seleccion</Button>
                 <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>Quitar seleccion</Button>
               </div>
@@ -308,10 +324,12 @@ export function ServiceReportsModule({ clients, userName }: Props) {
                       <td className="p-3 text-slate-800 font-medium">{r.clientName}</td>
                       <td className="p-3 text-slate-600"><div>{r.service}</div>{(r.quantity > 1 || r.unit) && <div className="text-[11px] text-slate-400">{r.quantity} {r.unit}</div>}{(r.photoCount || 0) > 0 && <div className="text-[11px] text-slate-400 flex items-center gap-1"><Camera size={10} />{r.photoCount}</div>}</td>
                       <td className="p-3 font-bold">{r.provider}</td>
-                      <td className={`p-3 text-right font-black whitespace-nowrap ${r.cobro < 0 ? 'text-red-600' : 'text-emerald-600'}`}>{mxn(r.cobro)}</td>
-                      <td className="p-3"><Badge className={`text-[10px] ${r.status === 'Pagado' ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>{r.status}</Badge></td>
+                      <td className={`p-3 text-right font-black whitespace-nowrap ${r.cobro < 0 ? 'text-red-600' : 'text-emerald-600'}`}>{mxn(r.cobro)}{r.status === 'Parcial' && <div className="text-[11px] font-bold text-amber-600">saldo {mxn(balanceOf(r))}</div>}</td>
+                      <td className="p-3">{isInternal(r)
+                        ? <Badge className="text-[10px] bg-violet-50 text-violet-700 border-violet-100">{r.kind}</Badge>
+                        : <Badge className={`text-[10px] ${r.status === 'Pagado' ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : r.status === 'Parcial' ? 'bg-sky-50 text-sky-700 border-sky-100' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>{r.status === 'Parcial' ? 'Con abonos' : r.status}</Badge>}</td>
                       <td className="p-3"><div className="flex gap-1 justify-end">
-                        <Button variant="ghost" size="icon" title={r.status === 'Pagado' ? 'Marcar pendiente' : 'Marcar pagado'} onClick={() => setPaid([r], r.status !== 'Pagado')}><Wallet size={15} /></Button>
+                        <Button variant="ghost" size="icon" title={r.status === 'Pagado' ? 'Borrar abonos (pendiente)' : 'Liquidar saldo'} onClick={() => setPaid([r], r.status !== 'Pagado')}><Wallet size={15} /></Button>
                         <Button variant="ghost" size="icon" title="PDF para el cliente" onClick={() => pdf(r, 'cliente')}><FileDown size={15} /></Button>
                         <Button variant="ghost" size="icon" title="Editar" onClick={() => openEdit(r)}><Pencil size={15} /></Button>
                         <Button variant="ghost" size="icon" title="Eliminar" className="text-slate-400 hover:text-red-600" onClick={() => remove(r)}><Trash size={15} /></Button>
@@ -339,9 +357,31 @@ export function ServiceReportsModule({ clients, userName }: Props) {
               <div><label className={labelCls}>Cantidad</label><Input type="number" min={0} step="any" value={form.quantity || ''} onChange={e => patch({ quantity: Number(e.target.value) || 0 })} /></div>
               <div><label className={labelCls}>Unidad (camaras, equipos, horas...)</label><Input value={form.unit} onChange={e => patch({ unit: e.target.value })} /></div>
               <div className="sm:col-span-2"><label className={labelCls}>Descripcion del trabajo</label><textarea className="w-full min-h-[80px] rounded-lg border border-slate-200 p-3 text-sm outline-none focus:ring-1 focus:ring-blue-600" value={form.description} onChange={e => patch({ description: e.target.value })} /></div>
-              <div><label className={labelCls}>Cobro (MXN, puede ser negativo)</label><Input type="number" step="0.01" value={form.cobro || ''} onChange={e => patch({ cobro: Number(e.target.value) || 0 })} /></div>
-              <div><label className={labelCls}>Estado</label><select className={selectCls} value={form.status} onChange={e => patch({ status: e.target.value as ServiceReportStatus })}><option value="Pendiente">Pendiente</option><option value="Pagado">Pagado</option></select></div>
-              {form.status === 'Pagado' && <div><label className={labelCls}>Fecha de pago</label><Input type="date" value={form.paidDate} onChange={e => patch({ paidDate: e.target.value })} /></div>}
+              <div><label className={labelCls}>Tipo de movimiento</label><select className={selectCls} value={form.kind || 'Servicio'} onChange={e => patch({ kind: e.target.value as ServiceReportKind })}>{REPORT_KINDS.map(k => <option key={k} value={k}>{k === 'Servicio' ? 'Servicio (se cobra / se paga)' : `${k} (interno, no se cobra)`}</option>)}</select></div>
+              <div><label className={labelCls}>{isInternal(form) ? 'Valor de referencia (MXN)' : 'Cobro (MXN, puede ser negativo)'}</label><Input type="number" step="0.01" value={form.cobro || ''} onChange={e => patch({ cobro: Number(e.target.value) || 0 })} /></div>
+              {!isInternal(form) && (
+                <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className={labelCls + ' mb-0'}>Pagos al proveedor (anticipos y abonos)</label>
+                    <div className="flex items-center gap-2 text-xs">
+                      <Badge className={`text-[10px] ${normalizeReport(form).status === 'Pagado' ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : normalizeReport(form).status === 'Parcial' ? 'bg-sky-50 text-sky-700 border-sky-100' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>{normalizeReport(form).status === 'Parcial' ? 'Con abonos' : normalizeReport(form).status}</Badge>
+                      <span>Pagado <b className="text-emerald-600">{mxn(paidOf(form))}</b></span><span>Saldo <b className="text-amber-600">{mxn(balanceOf(form))}</b></span>
+                    </div>
+                  </div>
+                  {paymentsOf(form).map(p => (
+                    <div key={p.id} className="flex items-center justify-between rounded-md bg-white border border-slate-100 px-3 py-1.5 text-sm">
+                      <span>{dateLabel(p.date)}{p.note ? <span className="text-slate-400"> · {p.note}</span> : null}</span>
+                      <span className="flex items-center gap-2"><b>{mxn(p.amount)}</b><button type="button" className="text-slate-400 hover:text-red-600" title="Quitar pago" onClick={() => patch({ payments: paymentsOf(form).filter(x => x.id !== p.id), status: 'Pendiente' })}><X size={14} /></button></span>
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap gap-2">
+                    <Input className="w-32" type="number" step="0.01" placeholder="Monto" value={payAmount} onChange={e => setPayAmount(e.target.value)} />
+                    <Input className="w-40" type="date" value={payDate} onChange={e => setPayDate(e.target.value)} />
+                    <Button type="button" variant="outline" size="sm" className="h-10" onClick={() => { const n = Number(payAmount); if (!n) { toast.error('Escribe el monto del pago.'); return; } setForm(f => f ? addPayment(f, n, payDate || todayIso()) : f); setPayAmount(''); }}><Plus size={13} className="mr-1" />Agregar pago</Button>
+                    {balanceOf(form) > 0.004 && <Button type="button" variant="ghost" size="sm" className="h-10" onClick={() => setForm(f => f ? addPayment(f, balanceOf(f), payDate || todayIso(), 'Liquidacion') : f)}>Liquidar saldo</Button>}
+                  </div>
+                </div>
+              )}
               <div><label className={labelCls}>Tecnico que lo realizo</label><Input value={form.technician || ''} placeholder={form.provider} onChange={e => patch({ technician: e.target.value })} /></div>
               <div><label className={labelCls}>Quien recibe / atiende</label><Input value={form.contactName || ''} onChange={e => patch({ contactName: e.target.value })} /></div>
               <div className="sm:col-span-2"><label className={labelCls}>Cargo de quien recibe</label><Input value={form.contactRole || ''} onChange={e => patch({ contactRole: e.target.value })} /></div>

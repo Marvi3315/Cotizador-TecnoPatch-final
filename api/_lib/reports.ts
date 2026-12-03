@@ -75,3 +75,30 @@ export const adoptPendingPhotos = async (db: any, from: string, reportId: string
   }
   return fresh.length;
 };
+
+// ---- Tipo de movimiento y pagos parciales (misma logica que src/lib/reportMath.ts del CRM) ----
+const round2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+export const REPORT_KINDS = ['Servicio', 'Favor', 'Compensación'];
+export const isInternal = (r: any) => !!r.kind && r.kind !== 'Servicio';
+export const paymentsOf = (r: any): any[] => {
+  if (r.payments?.length) return r.payments;
+  if (r.status === 'Pagado' && !isInternal(r)) return [{ id: 'legacy', date: r.paidDate || r.date, amount: Number(r.cobro) || 0 }];
+  return [];
+};
+export const paidOf = (r: any) => (isInternal(r) ? 0 : round2(paymentsOf(r).reduce((s: number, p: any) => s + (Number(p.amount) || 0), 0)));
+export const balanceOf = (r: any) => (isInternal(r) ? 0 : round2((Number(r.cobro) || 0) - paidOf(r)));
+export const statusOf = (r: any): 'Pendiente' | 'Parcial' | 'Pagado' => {
+  if (isInternal(r)) return 'Pagado';
+  if (!paymentsOf(r).length) return 'Pendiente';
+  return balanceOf(r) <= 0.004 ? 'Pagado' : 'Parcial';
+};
+export const normalizeReportDoc = (r: any) => {
+  const internal = isInternal(r);
+  const payments = internal ? [] : paymentsOf(r).map((p: any) => ({ ...p, amount: round2(p.amount) }));
+  const base = { ...r, kind: r.kind || 'Servicio', payments };
+  const status = statusOf(base);
+  const paidDate = status === 'Pagado' && !internal ? ([...payments].sort((a: any, b: any) => String(a.date).localeCompare(String(b.date))).pop()?.date || '') : '';
+  return { ...base, status, paidDate };
+};
+export const withPayment = (r: any, amount: number, date: string, note = '') =>
+  normalizeReportDoc({ ...r, payments: [...paymentsOf(r), { id: `pg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, date, amount: round2(amount), note }] });

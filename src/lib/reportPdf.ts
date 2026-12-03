@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { ServiceReport, ServiceReportPhoto } from '../types';
+import { balanceOf, isInternal, paidOf } from './reportMath';
 
 const mxn = (n: number) => (Number(n) || 0).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
 const dateLabel = (iso: string) => iso ? new Date(`${iso}T12:00:00`).toLocaleDateString('es-MX', { day: '2-digit', month: 'long', year: 'numeric' }) : '-';
@@ -56,9 +57,12 @@ export async function buildServiceReportPdf(r: ServiceReport, photos: ServiceRep
   }
   if (mode === 'interno') {
     doc.setFillColor(241, 245, 249); doc.roundedRect(M, y - 2, CW, 15, 2, 2, 'F');
-    const third = CW / 3 - 2;
-    field('Proveedor', r.provider, M + 3, third); field('Cobro', mxn(r.cobro), M + 3 + third + 3, third);
-    field('Estado', r.status === 'Pagado' ? `Pagado ${r.paidDate ? dateLabel(r.paidDate) : ''}` : 'Pendiente de pago', M + 3 + (third + 3) * 2, third);
+    const q = CW / 4 - 2;
+    const internal = isInternal(r);
+    field(internal ? 'Tipo' : 'Proveedor', internal ? (r.kind || '') : r.provider, M + 3, q);
+    field(internal ? 'Valor de referencia' : 'Cobro', mxn(r.cobro), M + 3 + (q + 2), q);
+    field(internal ? 'Proveedor' : 'Pagado', internal ? r.provider : mxn(paidOf(r)), M + 3 + (q + 2) * 2, q);
+    field(internal ? 'Estado' : 'Saldo', internal ? 'Sin cobro (interno)' : (balanceOf(r) <= 0.004 ? 'Liquidado' : mxn(balanceOf(r))), M + 3 + (q + 2) * 3, q);
     y += 17;
   }
 
