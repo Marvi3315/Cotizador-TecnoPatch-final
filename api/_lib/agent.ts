@@ -858,9 +858,11 @@ const defaultGroqModels = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gp
 const groqModels = (process.env.GROQ_MODELS || '').split(',').map(x => x.trim()).filter(Boolean);
 // Claude (si hay ANTHROPIC_API_KEY) va primero; Groq queda de respaldo. Modelo configurable con CLAUDE_MODEL.
 const claudeModel = (process.env.CLAUDE_MODEL || 'claude-sonnet-5-5').trim();
+// Con ANTHROPIC_API_KEY, Nova usa SOLO Claude. Para volver a tener Groq de respaldo: variable GROQ_FALLBACK=1.
+const ONLY_CLAUDE = !!process.env.ANTHROPIC_API_KEY && process.env.GROQ_FALLBACK !== '1';
 const MODEL_CHAIN: Array<{ provider: 'groq' | 'claude'; model: string; reasoning?: 'low' | 'medium' | 'high' }> = [
   ...(process.env.ANTHROPIC_API_KEY ? [{ provider: 'claude' as const, model: claudeModel }] : []),
-  ...(groqModels.length ? groqModels : defaultGroqModels).map(model => ({ provider: 'groq' as const, model, reasoning: /gpt-oss/.test(model) ? ('low' as const) : undefined }))
+  ...(ONLY_CLAUDE ? [] : groqModels.length ? groqModels : defaultGroqModels).map(model => ({ provider: 'groq' as const, model, reasoning: /gpt-oss/.test(model) ? ('low' as const) : undefined }))
 ];
 const pausedUntil = new Map<string, number>(); // proveedor sin saldo / key invalida: se salta unos minutos
 const deadModels = new Set<string>(); // modelos que respondieron 404 (retirados): no se vuelven a intentar en esta instancia
@@ -888,7 +890,7 @@ const chatWithFallback = async (clients: { groq: any; claude?: any }, messages: 
       const detail = err?.status === 429 ? (/per day|TPD/i.test(rawMsg) ? 'limite diario' : 'limite por minuto') : rawMsg.slice(0, 100);
       console.error(`LLM fallo (${model}) status=${err?.status}:`, detail);
       if (err?.status === 404) deadModels.add(model);
-      if (provider === 'claude' && (err?.status === 401 || err?.status === 403 || /credit balance|billing|invalid x-api-key|authentication/i.test(rawMsg))) {
+      if (provider === 'claude' && !ONLY_CLAUDE && (err?.status === 401 || err?.status === 403 || /credit balance|billing|invalid x-api-key|authentication/i.test(rawMsg))) {
         pausedUntil.set('claude', Date.now() + 10 * 60 * 1000);
         console.error('Claude pausado 10 min (key invalida o sin saldo). Nova sigue con Groq.');
       }
