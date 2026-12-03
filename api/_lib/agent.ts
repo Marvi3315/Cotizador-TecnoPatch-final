@@ -849,13 +849,17 @@ type Msg = { role: 'user' | 'assistant'; content: string };
 // sobreescribir sin tocar codigo con la variable GROQ_MODELS (ids separados por coma, el primero es el principal).
 const defaultGroqModels = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
 const groqModels = (process.env.GROQ_MODELS || '').split(',').map(x => x.trim()).filter(Boolean);
-const MODEL_CHAIN: Array<{ provider: 'groq'; model: string; reasoning?: 'low' | 'medium' | 'high' }> = [
+// Claude (si hay ANTHROPIC_API_KEY) va primero; Groq queda de respaldo. Modelo configurable con CLAUDE_MODEL.
+const claudeModel = (process.env.CLAUDE_MODEL || 'claude-sonnet-5-5').trim();
+const MODEL_CHAIN: Array<{ provider: 'groq' | 'claude'; model: string; reasoning?: 'low' | 'medium' | 'high' }> = [
+  ...(process.env.ANTHROPIC_API_KEY ? [{ provider: 'claude' as const, model: claudeModel }] : []),
   ...(groqModels.length ? groqModels : defaultGroqModels).map(model => ({ provider: 'groq' as const, model, reasoning: /gpt-oss/.test(model) ? ('low' as const) : undefined }))
 ];
+const pausedUntil = new Map<string, number>(); // proveedor sin saldo / key invalida: se salta unos minutos
 const deadModels = new Set<string>(); // modelos que respondieron 404 (retirados): no se vuelven a intentar en esta instancia
 
 // Prueba cada modelo UNA vez (si hay limite de tokens o falla, pasa de inmediato al siguiente).
-const chatWithFallback = async (clients: { groq: any }, messages: any[], tools: any[], startAt: number, deadline: number) => {
+const chatWithFallback = async (clients: { groq: any; claude?: any }, messages: any[], tools: any[], startAt: number, deadline: number) => {
   const errors: string[] = [];
   let widened = false;
   for (let m = startAt; m < MODEL_CHAIN.length; m++) {
@@ -865,9 +869,11 @@ const chatWithFallback = async (clients: { groq: any }, messages: any[], tools: 
     const client = clients[provider];
     if (!client) continue; // proveedor no configurado
     if (deadModels.has(model)) continue;
+    if ((pausedUntil.get(provider) || 0) > Date.now()) continue;
     try {
       const params: any = { model, messages, tools, tool_choice: 'auto', temperature: 0.2 };
-      if (reasoning) params.reasoning_effort = reasoning;
+      if (reasoning && provider === 'groq') params.reasoning_effort = reasoning;
+      if (provider === 'claude') params.max_tokens = 2048;
       const res = await client.chat.completions.create(params, { timeout: Math.min(22000, remaining - 2000), maxRetries: 0 });
       return { res, modelIndex: m };
     } catch (err: any) {
@@ -875,6 +881,10 @@ const chatWithFallback = async (clients: { groq: any }, messages: any[], tools: 
       const detail = err?.status === 429 ? (/per day|TPD/i.test(rawMsg) ? 'limite diario' : 'limite por minuto') : rawMsg.slice(0, 100);
       console.error(`LLM fallo (${model}) status=${err?.status}:`, detail);
       if (err?.status === 404) deadModels.add(model);
+      if (provider === 'claude' && (err?.status === 401 || err?.status === 403 || /credit balance|billing|invalid x-api-key|authentication/i.test(rawMsg))) {
+        pausedUntil.set('claude', Date.now() + 10 * 60 * 1000);
+        console.error('Claude pausado 10 min (key invalida o sin saldo). Nova sigue con Groq.');
+      }
       // El modelo quiso usar una herramienta que no le mandamos (o argumentos invalidos): reintenta con TODAS las herramientas
       if (err?.status === 400 && /tool call validation|not in request\.tools|tool_use_failed|failed to call a function/i.test(rawMsg) && !widened) {
         widened = true; tools = TOOLS; m--; continue;
@@ -920,7 +930,7 @@ export const tryFastPath = async (ctx: AgentCtx): Promise<string | null> => {
   return null;
 };
 
-export const runAgent = async (clients: { groq: any }, ctx: AgentCtx, history: Msg[], deadline: number, persist?: () => Promise<void>): Promise<string> => {
+export const runAgent = async (clients: { groq: any; claude?: any }, ctx: AgentCtx, history: Msg[], deadline: number, persist?: () => Promise<void>): Promise<string> => {
   const messages: any[] = [
     { role: 'system', content: buildSystemPrompt(ctx.state, ctx.senderName) },
     ...history.map(m => ({ role: m.role, content: m.content })),

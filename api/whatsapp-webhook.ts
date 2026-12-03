@@ -15,6 +15,10 @@ const groq = new OpenAI({
   maxRetries: 0, // sin reintentos automaticos del SDK: el agente maneja el fallback y el limite de tiempo
 });
 
+// Claude por la interfaz compatible con OpenAI de Anthropic (opcional: solo si existe ANTHROPIC_API_KEY)
+const claude = process.env.ANTHROPIC_API_KEY
+  ? new OpenAI({ apiKey: process.env.ANTHROPIC_API_KEY, baseURL: 'https://api.anthropic.com/v1/', maxRetries: 0 })
+  : undefined;
 
 const readRawBody = (req: any): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -371,7 +375,7 @@ export default async function handler(req: any, res: any) {
       } else {
         const history = priorMessages.slice(-8).map(m => ({ role: m.role, content: m.content.slice(0, 700) }));
         const deadline = startedAt + 50000; // Vercel corta a los 60 s
-        reply = await runAgent({ groq }, ctx, history, deadline, () => saveSession([{ role: 'user', content: userText.slice(0, 3000) }]));
+        reply = await runAgent({ groq, claude }, ctx, history, deadline, () => saveSession([{ role: 'user', content: userText.slice(0, 3000) }]));
       }
     } catch (err: any) {
       console.error('Error en el agente:', err);
