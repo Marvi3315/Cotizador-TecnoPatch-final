@@ -88,7 +88,9 @@ const transcribeAudio = async (buffer: Buffer, mimeType: string): Promise<string
   const transcription = await groq.audio.transcriptions.create({
     file,
     model: 'whisper-large-v3-turbo',
-    language: 'es'
+    language: 'es',
+    temperature: 0,
+    prompt: 'TecnoPatch, Nova, cotizacion, cita, agenda, reporte de servicio, Felipe, CCTV, camaras Hikvision, Dahua, NVR, DVR, cableado, VoIP, control de acceso, switch, access point, anticipo, abono, saldo, mantenimiento, levantamiento, visita tecnica, Guadalajara, IVA, pesos.'
   });
   return transcription.text || '';
 };
@@ -306,8 +308,9 @@ export default async function handler(req: any, res: any) {
 
     // Fotos: si hay un reporte de servicio reciente (o la foto dice que es evidencia) se guarda en el reporte; si no, se lee con vision
     if (imageMedia) {
-      const recent = state.lastReport && Date.now() - state.lastReport.at < REPORT_PHOTO_WINDOW_MS && !state.draft.items.length;
-      const wantsReport = /reporte|evidencia|servicio|trabajo|instalaci/i.test(imageCaption);
+      const quoteCaption = /cotiz|lista|precio|presupuesto|partida|material|pedido|orden de compra/i.test(imageCaption);
+      const recent = !quoteCaption && state.lastReport && Date.now() - state.lastReport.at < REPORT_PHOTO_WINDOW_MS && !state.draft.items.length;
+      const wantsReport = !quoteCaption && /reporte|evidencia|foto del trabajo|trabajo realizado/i.test(imageCaption);
       if (recent || wantsReport) {
         try {
           let reply: string;
