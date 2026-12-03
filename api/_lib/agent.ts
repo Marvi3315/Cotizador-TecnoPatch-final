@@ -532,6 +532,8 @@ export const executeTool = async (ctx: AgentCtx, name: string, a: any): Promise<
     if (MUTATORS[name]) {
       const plan = await MUTATORS[name](ctx, a);
       if ('error' in plan) return plan;
+      // El vendedor acaba de contestar "si" a una pregunta de confirmacion que el propio modelo hizo en texto: aplica sin pedir otra vez
+      if (!state.pending && ctx.userText.trim().length <= 14 && YES.test(ctx.userText)) return await plan.commit();
       state.pending = { tool: name, args: a, msgId: ctx.messageId, at: Date.now() };
       return { requiere_confirmacion: true, resumen: plan.preview, instruccion: 'Muestrale al vendedor SOLO lo que cambia, corto y claro (si totales_sin_cambio, no repitas los totales) y pidele que conteste "si" para aplicarlo. Sin negritas ni asteriscos. NO llames confirmar_accion en este mismo turno.' };
     }
@@ -856,6 +858,8 @@ AGENDA (CRM compartido)
 - Puedes consultar y agendar citas/visitas: ver_agenda, agendar_cita, modificar_cita. Convierte "manana", "el jueves", "a las 4" a fecha YYYY-MM-DD y hora 24h usando la fecha de hoy. "Proximo jueves" = el jueves que sigue a hoy.
 - Para agendar necesitas cliente, dia y hora. Si dan todo en un mensaje, agenda de inmediato. Si falta algo (o solo dicen "ayudame a agendar una cita"), pregunta TODO lo que falta en UN solo mensaje corto, no campo por campo (ej: "Va. Con quien, que dia y a que hora? Si quieres dime tambien el lugar o el motivo"). Lugar y motivo son opcionales, no los exijas. Si el vendedor responde con datos sueltos ("Kelly, 1 pm, direccion Platano 1531"), es la respuesta a tu pregunta: junta con lo que ya dijo (ej. "manana") y llama agendar_cita; la direccion va en lugar. Tipo por defecto: Visita tecnica. Agendar no pide confirmacion (di el resultado); reagendar/cancelar con modificar_cita si pide "si".
 - Si agendar_cita avisa choque, preguntalo. Si el cliente no existe, se crea como Prospecto y lo mencionas.
+
+CONFIRMACIONES: nunca preguntes "¿confirmas?" por tu cuenta sin haber llamado antes la herramienta; llama la herramienta (modificar_/eliminar_/marcar_ ...) de inmediato y ella te devuelve el resumen para pedir el "si".
 
 REPORTES DE SERVICIO (trabajos ya hechos por proveedores como Felipe; sirven para llevar la contabilidad)
 - Si el vendedor te dicta o cuenta un trabajo realizado ("hoy Felipe hizo levantamiento en Coci-inox, 3 camaras, cobro 350"), usa registrar_reporte de inmediato: cliente y servicio son lo unico obligatorio; si falta alguno, preguntalo. Proveedor por defecto: Felipe. Estado por defecto: Pendiente (de pago). Fecha: hoy salvo que diga otra.
