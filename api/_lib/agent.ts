@@ -152,6 +152,7 @@ const teamMessage = (who: string, action: string, d: any): string => {
   if (action === 'editar_cotizacion') return `✏️ ${who} modifico la cotizacion ${d.folio}.`;
   if (action === 'cambiar_estatus') return `🔄 ${who} cambio ${d.folio} de ${d.de} a ${d.a}.`;
   if (action === 'registrar_reporte') return `🛠️ ${who} registro el reporte ${d.folio}: ${d.cliente} (${d.servicio}), proveedor ${d.proveedor}, cobro ${mxn(d.cobro)}.`;
+  if (action === 'eliminar_reporte') return `🗑️ ${who} elimino el reporte ${d.folio} (${d.cliente}).`;
   if (action === 'modificar_reporte') return `✏️ ${who} modifico el reporte ${d.folio}.`;
   if (action === 'marcar_reportes_pagados') return `💵 ${who} marco ${d.n} reporte(s) de ${d.proveedor || 'proveedores'} como pagados (${mxn(d.total)}).`;
   if (action === 'agendar_cita') return `📅 ${who} agendo una cita con ${d.cliente} el ${d.fecha} a las ${d.hora}.`;
@@ -269,12 +270,13 @@ export const TOOLS: any[] = [
   { type: 'function', function: { name: 'registrar_reporte', description: 'Registra un REPORTE DE SERVICIO (trabajo ya realizado por un proveedor como Felipe) en el CRM. Lo dicta el vendedor: cliente, servicio, descripcion, cantidad, cobro. Se guarda de inmediato (sin confirmacion) y devuelve el folio. Las fotos se agregan despues mandandolas por WhatsApp.', parameters: { type: 'object', properties: { cliente: { type: 'string' }, servicio: { type: 'string', description: 'Ej: Levantamiento a Cliente, CCTV / Camaras, Telefonia VoIP, Mantenimiento de Equipos, Cableado estructurado, Control de acceso, Redes / WiFi, Instalacion, Soporte tecnico' }, descripcion: { type: 'string' }, cantidad: { type: 'number' }, unidad: { type: 'string', description: 'camaras, equipos, horas...' }, proveedor: { type: 'string', description: 'quien hizo el trabajo; por defecto Felipe' }, cobro: { type: 'number', description: 'monto en MXN del servicio (puede ser negativo para descuentos)' }, fecha: { type: 'string', description: 'YYYY-MM-DD; por defecto hoy' }, estado: { type: 'string', enum: ['Pendiente', 'Pagado'] }, notas: { type: 'string' } }, required: ['cliente', 'servicio'] } } },
   { type: 'function', function: { name: 'ver_reportes', description: 'Consulta reportes de servicio y totales (pendiente de pago / pagado). Por defecto el mes actual. mes en formato YYYY-MM o "todos".', parameters: { type: 'object', properties: { mes: { type: 'string' }, proveedor: { type: 'string' }, estado: { type: 'string', enum: ['Pendiente', 'Pagado'] }, texto: { type: 'string', description: 'filtra por cliente/servicio/folio' } } } } },
   { type: 'function', function: { name: 'modificar_reporte', description: 'Cambia un reporte EXISTENTE (cobro, estado, fecha, cliente, servicio, descripcion, cantidad, proveedor). NO aplica: pide "si" al vendedor (luego confirmar_accion). Usa folio (REP-0007) o, si no lo dan, el ultimo reporte creado.', parameters: { type: 'object', properties: { folio: { type: 'string' }, cliente: { type: 'string' }, servicio: { type: 'string' }, descripcion: { type: 'string' }, cantidad: { type: 'number' }, unidad: { type: 'string' }, proveedor: { type: 'string' }, cobro: { type: 'number' }, fecha: { type: 'string' }, estado: { type: 'string', enum: ['Pendiente', 'Pagado'] }, notas: { type: 'string' } } } } },
-  { type: 'function', function: { name: 'marcar_reportes_pagados', description: 'Marca como Pagado los reportes PENDIENTES de un proveedor (y mes opcional, o una lista de folios). NO aplica: muestra cuantos y el total, y pide "si" (luego confirmar_accion).', parameters: { type: 'object', properties: { proveedor: { type: 'string' }, mes: { type: 'string', description: 'YYYY-MM' }, folios: { type: 'array', items: { type: 'string' } } } } } }
+  { type: 'function', function: { name: 'marcar_reportes_pagados', description: 'Marca como Pagado los reportes PENDIENTES de un proveedor (y mes opcional, o una lista de folios). NO aplica: muestra cuantos y el total, y pide "si" (luego confirmar_accion).', parameters: { type: 'object', properties: { proveedor: { type: 'string' }, mes: { type: 'string', description: 'YYYY-MM' }, folios: { type: 'array', items: { type: 'string' } } } } } },
+  { type: 'function', function: { name: 'eliminar_reporte', description: 'Elimina un reporte de servicio (y sus fotos). Sirve para borrar duplicados o pruebas. NO aplica: pide "si" al vendedor (luego confirmar_accion). Usa folio (REP-0007) o, si no lo dan, el ultimo reporte creado.', parameters: { type: 'object', properties: { folio: { type: 'string' } } } } }
 ];
 
 
-const REPORT_TOOLS = ['registrar_reporte', 'ver_reportes', 'modificar_reporte', 'marcar_reportes_pagados', 'buscar_clientes', 'confirmar_accion', 'cancelar_accion'];
-const REPORT_RE = /reporte|cobro|felipe|levantamiento|mantenimiento|hicimos|realizamos|trabajamos|trabajo (en|con|de|para)|servicio (en|con|de|para|realizado)|pagad|liquid|por pagar|pendiente de pago|proveedor/;
+const REPORT_TOOLS = ['registrar_reporte', 'ver_reportes', 'modificar_reporte', 'marcar_reportes_pagados', 'eliminar_reporte', 'buscar_clientes', 'confirmar_accion', 'cancelar_accion'];
+const REPORT_RE = /reporte|elimin|borra|anula|cobro|felipe|levantamiento|mantenimiento|hicimos|realizamos|trabajamos|trabajo (en|con|de|para)|servicio (en|con|de|para|realizado)|pagad|liquid|por pagar|pendiente de pago|proveedor/;
 const AGENDA_TOOLS = ['ver_agenda', 'agendar_cita', 'modificar_cita', 'buscar_clientes', 'confirmar_accion', 'cancelar_accion'];
 const AGENDA_RE = /\bcitas?\b|agend|reagend|reunion|junta|visita|calendario|que tengo|manana|pasado manana|esta semana|proxima semana|lunes|martes|miercoles|jueves|viernes|sabado|domingo|a las \d|recuerdame/;
 const CORE_TOOLS = ['actualizar_borrador', 'crear_cotizacion', 'buscar_clientes', 'listar_clientes'];
@@ -500,7 +502,28 @@ const planPagos = async (ctx: AgentCtx, a: any): Promise<Mutation> => {
   };
 };
 
-const MUTATORS: Record<string, (ctx: AgentCtx, a: any) => Promise<Mutation>> = { editar_cotizacion: planEdit, cambiar_estatus: planStatus, modificar_cita: planCita, modificar_reporte: planReporte, marcar_reportes_pagados: planPagos };
+const planEliminarReporte = async (ctx: AgentCtx, a: any): Promise<Mutation> => {
+  let folio = normFolio(a.folio);
+  if (!folio && ctx.state.lastReport && Date.now() - ctx.state.lastReport.at < 6 * 3600 * 1000) folio = ctx.state.lastReport.folio;
+  if (!folio) return { error: 'Dime el folio del reporte que quieres eliminar (por ejemplo REP-0002).' };
+  const ref = ctx.db.collection('serviceReports').doc(folio);
+  const snap = await ref.get();
+  if (!snap.exists) return { error: `No encontre el reporte ${folio}.` };
+  const r = snap.data();
+  return {
+    preview: { eliminar: reportLine(r), aviso: 'Se borra el reporte y sus fotos. No se puede deshacer.' },
+    commit: async () => {
+      const ph = await ctx.db.collection('serviceReportPhotos').where('reportId', '==', folio).get();
+      await Promise.all(ph.docs.map((d: any) => d.ref.delete()));
+      await ref.delete();
+      if (ctx.state.lastReport?.folio === folio) ctx.state.lastReport = null;
+      await audit(ctx, 'eliminar_reporte', { folio, cliente: r.clientName, cobro: r.cobro });
+      return { aplicado: true, mensaje: `Listo, elimine el reporte ${folio} de ${r.clientName}.` };
+    }
+  };
+};
+
+const MUTATORS: Record<string, (ctx: AgentCtx, a: any) => Promise<Mutation>> = { editar_cotizacion: planEdit, cambiar_estatus: planStatus, modificar_cita: planCita, modificar_reporte: planReporte, marcar_reportes_pagados: planPagos, eliminar_reporte: planEliminarReporte };
 
 export const executeTool = async (ctx: AgentCtx, name: string, a: any): Promise<any> => {
   const { db, state } = ctx;
@@ -837,7 +860,7 @@ AGENDA (CRM compartido)
 REPORTES DE SERVICIO (trabajos ya hechos por proveedores como Felipe; sirven para llevar la contabilidad)
 - Si el vendedor te dicta o cuenta un trabajo realizado ("hoy Felipe hizo levantamiento en Coci-inox, 3 camaras, cobro 350"), usa registrar_reporte de inmediato: cliente y servicio son lo unico obligatorio; si falta alguno, preguntalo. Proveedor por defecto: Felipe. Estado por defecto: Pendiente (de pago). Fecha: hoy salvo que diga otra.
 - Tras registrar, confirma corto y dile que puede mandar las fotos del trabajo ahora mismo y las agregas al reporte.
-- Consultas ("cuanto le debo a Felipe", "reportes de noviembre") con ver_reportes. Cambios con modificar_reporte y pagos con marcar_reportes_pagados: piden "si" antes de aplicar.
+- Consultas ("cuanto le debo a Felipe", "reportes de noviembre") con ver_reportes. Cambios con modificar_reporte, borrar con eliminar_reporte (si lo piden: duplicados o pruebas) y pagos con marcar_reportes_pagados: piden "si" antes de aplicar.
 - Un reporte NO es una cotizacion ni una cita: no los mezcles.
 
 IMAGENES/PDFS llegan como texto entre corchetes: extrae partidas y arma el borrador. No copies m2 salvo que lo pidan. Si los precios ya traen IVA, pregunta.
@@ -914,7 +937,7 @@ export const tryFastPath = async (ctx: AgentCtx): Promise<string | null> => {
   const { state } = ctx;
 
   if (/^\s*[¿]?(ayuda|help|men[uú]|comandos|qu[eé] puedes hacer)\s*[?!]*\s*$/i.test(text)) {
-    return `Soy Nova, la asistente de TecnoPatch. Puedo:\n- Crear cotizaciones: dime cliente y partidas con precio sin IVA (acepto texto, audios, fotos y PDFs)\n- Duplicar una cotización para otro cliente\n- Editar precios, partidas, alcance o notas (te pido confirmación)\n- Dejar una cotización en un subtotal exacto o subirle un porcentaje\n- Cambiar el estatus y reenviar PDFs\n- Consultar cotizaciones, listar los clientes del CRM y darte un resumen de ventas\n- Reportes de servicio: dicta un trabajo realizado (ej: \"hoy Felipe hizo levantamiento en Coci-inox, cobro 350\"), mandame las fotos y lo registro; consulta lo pendiente de pago o marcalo pagado\n- Agenda del CRM: agendar visitas y citas, ver tu agenda, reagendar o cancelar (ej: \"agenda a Kelly visita mañana 10am\")\n\nEscribe "cancela" para descartar un borrador.`;
+    return `Soy Nova, la asistente de TecnoPatch. Puedo:\n- Crear cotizaciones: dime cliente y partidas con precio sin IVA (acepto texto, audios, fotos y PDFs)\n- Duplicar una cotización para otro cliente\n- Editar precios, partidas, alcance o notas (te pido confirmación)\n- Dejar una cotización en un subtotal exacto o subirle un porcentaje\n- Cambiar el estatus y reenviar PDFs\n- Consultar cotizaciones, listar los clientes del CRM y darte un resumen de ventas\n- Reportes de servicio (tambien puedo eliminarlos): dicta un trabajo realizado (ej: \"hoy Felipe hizo levantamiento en Coci-inox, cobro 350\"), mandame las fotos y lo registro; consulta lo pendiente de pago o marcalo pagado\n- Agenda del CRM: agendar visitas y citas, ver tu agenda, reagendar o cancelar (ej: \"agenda a Kelly visita mañana 10am\")\n\nEscribe "cancela" para descartar un borrador.`;
   }
 
   if (state.pending && Date.now() - state.pending.at < 30 * 60 * 1000 && state.pending.msgId !== ctx.messageId) {
