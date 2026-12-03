@@ -1,0 +1,117 @@
+import { jsPDF } from 'jspdf';
+import type { ServiceReport, ServiceReportPhoto } from '../types';
+
+const mxn = (n: number) => (Number(n) || 0).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+const dateLabel = (iso: string) => iso ? new Date(`${iso}T12:00:00`).toLocaleDateString('es-MX', { day: '2-digit', month: 'long', year: 'numeric' }) : '-';
+
+const loadImage = (src: string) => new Promise<HTMLImageElement>((resolve, reject) => {
+  const img = new Image(); img.onload = () => resolve(img); img.onerror = reject; img.src = src;
+});
+const logoCache: { v?: string } = {};
+const getLogo = async (): Promise<string | null> => {
+  if (logoCache.v) return logoCache.v;
+  try {
+    const blob = await (await fetch('/logo.png')).blob();
+    logoCache.v = await new Promise<string>((resolve, reject) => { const fr = new FileReader(); fr.onload = () => resolve(String(fr.result)); fr.onerror = reject; fr.readAsDataURL(blob); });
+    return logoCache.v;
+  } catch { return null; }
+};
+
+// mode 'cliente': sin cobro ni notas internas (para entregar). mode 'interno': con proveedor, cobro y estado (contabilidad).
+export async function buildServiceReportPdf(r: ServiceReport, photos: ServiceReportPhoto[], mode: 'cliente' | 'interno'): Promise<void> {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
+  const W = 215.9, H = 279.4, M = 14, CW = W - M * 2;
+  const blue: [number, number, number] = [30, 64, 175], gray: [number, number, number] = [100, 116, 139], dark: [number, number, number] = [15, 23, 42];
+  let y = 0;
+
+  const header = async () => {
+    doc.setFillColor(...blue); doc.rect(0, 0, W, 26, 'F');
+    const logo = await getLogo();
+    if (logo) { try { doc.setFillColor(255, 255, 255); doc.roundedRect(M - 1, 3, 20, 20, 2, 2, 'F'); doc.addImage(logo, 'PNG', M, 4, 18, 18); } catch { /* sin logo */ } }
+    doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(15);
+    doc.text('REPORTE DE SERVICIO', M + (logo ? 24 : 0), 13);
+    doc.setFontSize(8.5); doc.setFont('helvetica', 'normal'); doc.text('TecnoPatch · Telecomunicaciones, CCTV y redes', M + (logo ? 24 : 0), 19);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.text(r.folio, W - M, 12, { align: 'right' });
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text(dateLabel(r.date), W - M, 19, { align: 'right' });
+    y = 34;
+  };
+  const ensure = async (h: number) => { if (y + h > H - 16) { doc.addPage(); await header(); } };
+  const section = (t: string) => { doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5); doc.setTextColor(...blue); doc.text(t.toUpperCase(), M, y); doc.setDrawColor(...blue); doc.setLineWidth(0.3); doc.line(M, y + 1.5, W - M, y + 1.5); y += 7; };
+  const field = (label: string, value: string, x: number, w: number) => {
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(7); doc.setTextColor(...gray); doc.text(label.toUpperCase(), x, y);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(...dark);
+    const lines = doc.splitTextToSize(value || '-', w); doc.text(lines, x, y + 4.5); return lines.length;
+  };
+
+  await header();
+  section('Datos del servicio');
+  const half = CW / 2 - 3;
+  let n = Math.max(field('Cliente', r.clientName, M, half), field('Servicio', r.service, M + half + 6, half));
+  y += 5 + n * 4.6 + 3;
+  n = Math.max(field('Direccion', r.address || '', M, half), field('Cantidad', `${r.quantity || 1}${r.unit ? ` ${r.unit}` : ''}`, M + half + 6, half));
+  y += 5 + n * 4.6 + 3;
+  if (r.technician || r.contactName) {
+    n = Math.max(field('Tecnico que realizo el servicio', r.technician || r.provider || '', M, half), field('Atendio', [r.contactName, r.contactRole].filter(Boolean).join(' · '), M + half + 6, half));
+    y += 5 + n * 4.6 + 3;
+  }
+  if (mode === 'interno') {
+    doc.setFillColor(241, 245, 249); doc.roundedRect(M, y - 2, CW, 15, 2, 2, 'F');
+    const third = CW / 3 - 2;
+    field('Proveedor', r.provider, M + 3, third); field('Cobro', mxn(r.cobro), M + 3 + third + 3, third);
+    field('Estado', r.status === 'Pagado' ? `Pagado ${r.paidDate ? dateLabel(r.paidDate) : ''}` : 'Pendiente de pago', M + 3 + (third + 3) * 2, third);
+    y += 17;
+  }
+
+  if (r.description?.trim()) {
+    await ensure(24); section('Descripcion del trabajo');
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(...dark);
+    for (const line of doc.splitTextToSize(r.description.trim(), CW) as string[]) { await ensure(6); doc.text(line, M, y); y += 5; }
+    y += 3;
+  }
+  if (mode === 'interno' && r.notes?.trim()) {
+    await ensure(16); section('Notas internas');
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(...dark);
+    for (const line of doc.splitTextToSize(r.notes.trim(), CW) as string[]) { await ensure(6); doc.text(line, M, y); y += 4.6; }
+    y += 3;
+  }
+
+  if (photos.length) {
+    await ensure(60); section(`Evidencia fotografica (${photos.length})`);
+    const cw = (CW - 6) / 2, ch = 62;
+    for (let i = 0; i < photos.length; i += 2) {
+      await ensure(ch + 6);
+      for (let j = 0; j < 2 && i + j < photos.length; j++) {
+        const p = photos[i + j]; const x = M + j * (cw + 6);
+        try {
+          const src = `data:${p.mime};base64,${p.dataBase64}`;
+          const img = await loadImage(src);
+          const k = Math.min(cw / img.width, ch / img.height); const w = img.width * k, h = img.height * k;
+          doc.setDrawColor(226, 232, 240); doc.setLineWidth(0.2); doc.rect(x, y, cw, ch);
+          doc.addImage(src, /png/i.test(p.mime) ? 'PNG' : 'JPEG', x + (cw - w) / 2, y + (ch - h) / 2, w, h);
+        } catch { /* foto danada: se omite */ }
+      }
+      y += ch + 5;
+    }
+  }
+
+  // Firmas
+  await ensure(46); y += 4; section('Conformidad');
+  const colW = CW / 2 - 6, sy = y + 20;
+  if (r.signature) { try { doc.addImage(r.signature, 'PNG', M + 4, y - 2, 50, 20); } catch { /* sin firma */ } }
+  doc.setDrawColor(...gray); doc.setLineWidth(0.3);
+  doc.line(M, sy, M + colW, sy); doc.line(M + colW + 12, sy, M + colW * 2 + 12, sy);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(...dark);
+  doc.text(r.contactName || 'Nombre de quien recibe', M + colW / 2, sy + 5, { align: 'center' });
+  doc.text(r.technician || r.provider || 'Tecnico', M + colW + 12 + colW / 2, sy + 5, { align: 'center' });
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(...gray);
+  doc.text(r.contactRole ? `Recibe · ${r.contactRole}` : 'Recibe de conformidad', M + colW / 2, sy + 9.5, { align: 'center' });
+  doc.text('Tecnico que realizo el servicio', M + colW + 12 + colW / 2, sy + 9.5, { align: 'center' });
+
+  const pages = doc.getNumberOfPages();
+  for (let i = 1; i <= pages; i++) {
+    doc.setPage(i); doc.setFontSize(7.5); doc.setTextColor(...gray);
+    doc.text(`${r.folio} · ${mode === 'interno' ? 'Uso interno' : 'TecnoPatch'}`, M, H - 8); doc.text(`Pagina ${i} de ${pages}`, W - M, H - 8, { align: 'right' });
+  }
+  const safe = (r.clientName || 'cliente').replace(/[^\w\-]+/g, '_').slice(0, 30);
+  doc.save(`${r.folio}_${safe}${mode === 'interno' ? '_interno' : ''}.pdf`);
+}

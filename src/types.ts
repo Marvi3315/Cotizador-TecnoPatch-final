@@ -240,6 +240,11 @@ export interface ServiceReport {
   paidDate: string;
   notes: string;
   photoCount: number;
+  address?: string;
+  contactName?: string; // quien recibe / atiende
+  contactRole?: string;
+  technician?: string;
+  signature?: string; // PNG dataURL de la firma del cliente
   source: 'CRM' | 'WhatsApp';
   createdBy: string;
   createdAt: string;

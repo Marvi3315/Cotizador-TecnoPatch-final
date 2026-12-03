@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Download, FileText, Pencil, Plus, Search, Trash, Wallet, X, CheckCircle2, Clock3, BarChart3, ImageIcon } from 'lucide-react';
+import { Camera, Download, FileDown, Eraser, FileText, Pencil, Plus, Search, Trash, Wallet, X, CheckCircle2, Clock3, BarChart3, ImageIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -7,8 +7,9 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
   addReportPhoto, createServiceReport, deleteReportPhoto, deleteServiceReport, saveServiceReport,
-  subscribeToReportPhotos, subscribeToServiceReports
+  subscribeToReportPhotos, subscribeToServiceReports, fetchReportPhotos
 } from '../sharedStore';
+import { buildServiceReportPdf } from '../lib/reportPdf';
 import type { ClientRecord, ServiceReport, ServiceReportPhoto, ServiceReportStatus } from '../types';
 
 const DEFAULT_SERVICES = ['Levantamiento a Cliente', 'CCTV / Cámaras', 'Telefonía VoIP', 'Mantenimiento de Equipos', 'Cableado estructurado', 'Control de acceso', 'Redes / WiFi', 'Instalación', 'Soporte técnico', 'Otro'];
@@ -51,6 +52,28 @@ const openPhoto = (p: { mime: string; dataBase64: string }) => {
   const bytes = Uint8Array.from(atob(p.dataBase64), c => c.charCodeAt(0));
   window.open(URL.createObjectURL(new Blob([bytes], { type: p.mime })), '_blank');
 };
+
+// Firma con el dedo o el mouse; devuelve un PNG chico (se guarda dentro del reporte)
+function SignaturePad({ value, onChange }: { value?: string; onChange: (v: string) => void }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const drawing = useRef(false);
+  useEffect(() => {
+    const c = ref.current; if (!c) return;
+    const ctx = c.getContext('2d')!; ctx.clearRect(0, 0, c.width, c.height);
+    if (value) { const img = new Image(); img.onload = () => ctx.drawImage(img, 0, 0, c.width, c.height); img.src = value; }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const pos = (e: React.PointerEvent) => { const c = ref.current!, b = c.getBoundingClientRect(); return { x: (e.clientX - b.left) * c.width / b.width, y: (e.clientY - b.top) * c.height / b.height }; };
+  const down = (e: React.PointerEvent) => { drawing.current = true; ref.current!.setPointerCapture(e.pointerId); const ctx = ref.current!.getContext('2d')!; const p = pos(e); ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.strokeStyle = '#0f172a'; ctx.beginPath(); ctx.moveTo(p.x, p.y); };
+  const move = (e: React.PointerEvent) => { if (!drawing.current) return; const ctx = ref.current!.getContext('2d')!; const p = pos(e); ctx.lineTo(p.x, p.y); ctx.stroke(); };
+  const up = () => { if (!drawing.current) return; drawing.current = false; onChange(ref.current!.toDataURL('image/png')); };
+  const clear = () => { const c = ref.current!; c.getContext('2d')!.clearRect(0, 0, c.width, c.height); onChange(''); };
+  return (
+    <div>
+      <canvas ref={ref} width={500} height={160} className="w-full h-32 rounded-lg border border-dashed border-slate-300 bg-white touch-none" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={up} />
+      <button type="button" className="mt-1 text-[11px] text-slate-500 flex items-center gap-1" onClick={clear}><Eraser size={12} /> Borrar firma</button>
+    </div>
+  );
+}
 
 type QueuedPhoto = { key: string; name: string; dataBase64: string; size: number; mime: string };
 type Props = { clients: ClientRecord[]; userName: string };
@@ -177,6 +200,13 @@ export function ServiceReportsModule({ clients, userName }: Props) {
     finally { setSaving(false); }
   };
 
+  const pdf = async (r: ServiceReport, mode: 'cliente' | 'interno') => {
+    try {
+      const ph = !form || isNew || form.id !== r.id ? await fetchReportPhotos(r.id) : photos;
+      await buildServiceReportPdf(r, ph, mode);
+    } catch (e: any) { toast.error(`No se pudo generar el PDF: ${e?.message || e}`); }
+  };
+
   const setPaid = async (rows: ServiceReport[], paid: boolean) => {
     try {
       const now = new Date().toISOString();
@@ -282,6 +312,7 @@ export function ServiceReportsModule({ clients, userName }: Props) {
                       <td className="p-3"><Badge className={`text-[10px] ${r.status === 'Pagado' ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>{r.status}</Badge></td>
                       <td className="p-3"><div className="flex gap-1 justify-end">
                         <Button variant="ghost" size="icon" title={r.status === 'Pagado' ? 'Marcar pendiente' : 'Marcar pagado'} onClick={() => setPaid([r], r.status !== 'Pagado')}><Wallet size={15} /></Button>
+                        <Button variant="ghost" size="icon" title="PDF para el cliente" onClick={() => pdf(r, 'cliente')}><FileDown size={15} /></Button>
                         <Button variant="ghost" size="icon" title="Editar" onClick={() => openEdit(r)}><Pencil size={15} /></Button>
                         <Button variant="ghost" size="icon" title="Eliminar" className="text-slate-400 hover:text-red-600" onClick={() => remove(r)}><Trash size={15} /></Button>
                       </div></td>
@@ -303,6 +334,7 @@ export function ServiceReportsModule({ clients, userName }: Props) {
               <div><label className={labelCls}>Proveedor / quien lo hizo</label><Input list="rep-providers" value={form.provider} onChange={e => patch({ provider: e.target.value })} /><datalist id="rep-providers">{providers.map(p => <option key={p} value={p} />)}</datalist></div>
               <div className="sm:col-span-2"><label className={labelCls}>Cliente</label><Input list="rep-clients" value={form.clientName} placeholder="Escribe o elige un cliente del CRM" onChange={e => setClientText(e.target.value)} /><datalist id="rep-clients">{clients.map(c => <option key={c.id} value={c.company || c.name} />)}</datalist>
                 {form.clientName && !form.clientId && <p className="mt-1 text-[11px] text-slate-400">No coincide con un cliente del CRM; se guarda solo con el nombre.</p>}</div>
+              <div className="sm:col-span-2"><label className={labelCls}>Direccion del servicio</label><Input value={form.address || ''} onChange={e => patch({ address: e.target.value })} /></div>
               <div className="sm:col-span-2"><label className={labelCls}>Servicio</label><Input list="rep-services" value={form.service} onChange={e => patch({ service: e.target.value })} /><datalist id="rep-services">{services.map(s => <option key={s} value={s} />)}</datalist></div>
               <div><label className={labelCls}>Cantidad</label><Input type="number" min={0} step="any" value={form.quantity || ''} onChange={e => patch({ quantity: Number(e.target.value) || 0 })} /></div>
               <div><label className={labelCls}>Unidad (camaras, equipos, horas...)</label><Input value={form.unit} onChange={e => patch({ unit: e.target.value })} /></div>
@@ -310,6 +342,10 @@ export function ServiceReportsModule({ clients, userName }: Props) {
               <div><label className={labelCls}>Cobro (MXN, puede ser negativo)</label><Input type="number" step="0.01" value={form.cobro || ''} onChange={e => patch({ cobro: Number(e.target.value) || 0 })} /></div>
               <div><label className={labelCls}>Estado</label><select className={selectCls} value={form.status} onChange={e => patch({ status: e.target.value as ServiceReportStatus })}><option value="Pendiente">Pendiente</option><option value="Pagado">Pagado</option></select></div>
               {form.status === 'Pagado' && <div><label className={labelCls}>Fecha de pago</label><Input type="date" value={form.paidDate} onChange={e => patch({ paidDate: e.target.value })} /></div>}
+              <div><label className={labelCls}>Tecnico que lo realizo</label><Input value={form.technician || ''} placeholder={form.provider} onChange={e => patch({ technician: e.target.value })} /></div>
+              <div><label className={labelCls}>Quien recibe / atiende</label><Input value={form.contactName || ''} onChange={e => patch({ contactName: e.target.value })} /></div>
+              <div className="sm:col-span-2"><label className={labelCls}>Cargo de quien recibe</label><Input value={form.contactRole || ''} onChange={e => patch({ contactRole: e.target.value })} /></div>
+              <div className="sm:col-span-2"><label className={labelCls}>Firma del cliente (opcional)</label><SignaturePad value={form.signature} onChange={v => patch({ signature: v })} /></div>
               <div className="sm:col-span-2"><label className={labelCls}>Notas internas</label><Input value={form.notes} onChange={e => patch({ notes: e.target.value })} /></div>
 
               <div className="sm:col-span-2 border-t border-slate-100 pt-3">
@@ -331,7 +367,9 @@ export function ServiceReportsModule({ clients, userName }: Props) {
                   </div>
                 )}
               </div>
-              <div className="sm:col-span-2 flex justify-end gap-2"><Button variant="ghost" onClick={() => setForm(null)}>Cancelar</Button><Button onClick={save} disabled={saving || busyPhoto}>{saving ? 'Guardando...' : 'Guardar reporte'}</Button></div>
+              <div className="sm:col-span-2 flex flex-wrap justify-end gap-2">
+                {!isNew && <><Button variant="outline" onClick={() => pdf(form, 'cliente')}><FileDown size={14} className="mr-2" />PDF cliente</Button><Button variant="outline" onClick={() => pdf(form, 'interno')}><FileDown size={14} className="mr-2" />PDF interno</Button></>}
+                <Button variant="ghost" onClick={() => setForm(null)}>Cancelar</Button><Button onClick={save} disabled={saving || busyPhoto}>{saving ? 'Guardando...' : 'Guardar reporte'}</Button></div>
             </div>
           )}
         </DialogContent>

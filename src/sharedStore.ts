@@ -347,3 +347,9 @@ export async function deleteReportPhoto(photo: ServiceReportPhoto) {
   await deleteDoc(doc(database, 'serviceReportPhotos', photo.id));
   if (photo.reportId) await setDoc(doc(database, 'serviceReports', photo.reportId), { photoCount: increment(-1) }, { merge: true });
 }
+
+export async function fetchReportPhotos(reportId: string): Promise<ServiceReportPhoto[]> {
+  const database = requireDb();
+  const snap = await getDocs(query(collection(database, 'serviceReportPhotos'), where('reportId', '==', reportId), limit(20)));
+  return snap.docs.map(item => ({ id: item.id, ...item.data() }) as ServiceReportPhoto).sort((a, b) => a.at - b.at);
+}
