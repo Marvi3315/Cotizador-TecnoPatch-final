@@ -219,3 +219,40 @@ export interface InvoiceRecord {
   updatedAt: string;
   updatedBy: string;
 }
+
+// ---- Reportes de servicio (trabajos realizados por proveedores como Felipe) ----
+export type ServiceReportStatus = 'Pendiente' | 'Pagado';
+
+export interface ServiceReport {
+  id: string; // = folio (REP-0001)
+  folio: string;
+  folioNum: number;
+  date: string; // YYYY-MM-DD
+  clientId: string;
+  clientName: string;
+  service: string;
+  description: string;
+  quantity: number;
+  unit: string;
+  provider: string;
+  cobro: number; // puede ser negativo (descuentos / ajustes)
+  status: ServiceReportStatus;
+  paidDate: string;
+  notes: string;
+  photoCount: number;
+  source: 'CRM' | 'WhatsApp';
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface ServiceReportPhoto {
+  id: string;
+  reportId: string | null;
+  mime: string;
+  size: number;
+  dataBase64: string;
+  at: number;
+  by: string;
+}

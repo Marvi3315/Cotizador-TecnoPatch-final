@@ -4,10 +4,13 @@ import {
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
+  increment,
   limit,
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   setDoc,
   where,
   type DocumentReference,
@@ -15,7 +18,7 @@ import {
 } from 'firebase/firestore';
 
 import { db } from './firebase';
-import type { ClientDocumentMeta, ClientFiscal, ClientInventoryLog, ClientInventoryRecord, ClientRecord, InvoiceRecord, MeetingRecord, QuoteHistoryItem } from './types';
+import type { ClientDocumentMeta, ClientFiscal, ClientInventoryLog, ClientInventoryRecord, ClientRecord, InvoiceRecord, MeetingRecord, QuoteHistoryItem, ServiceReport, ServiceReportPhoto } from './types';
 
 const cleanForFirestore = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 
@@ -271,4 +274,76 @@ export async function saveInvoice(invoice: InvoiceRecord) {
 export async function deleteInvoice(id: string) {
   const database = requireDb();
   await deleteDoc(doc(database, 'invoices', id));
+}
+
+
+// ---------------- Reportes de servicio ----------------
+export function subscribeToServiceReports(onData: (rows: ServiceReport[]) => void, onError: (error: Error) => void): Unsubscribe {
+  const database = requireDb();
+  return onSnapshot(
+    query(collection(database, 'serviceReports'), limit(3000)),
+    snapshot => onData(
+      snapshot.docs
+        .map(item => ({ id: item.id, ...item.data() }) as ServiceReport)
+        .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.folioNum || 0) - (a.folioNum || 0))
+    ),
+    error => onError(error)
+  );
+}
+
+export async function saveServiceReport(report: ServiceReport) {
+  const database = requireDb();
+  const ref = doc(database, 'serviceReports', report.id);
+  await setDoc(ref, cleanForFirestore(report), { merge: true });
+  await confirmWrite(ref, 'el reporte');
+}
+
+// El folio es el id del documento: si dos personas crean a la vez, la transaccion evita repetirlo.
+export async function createServiceReport(data: Omit<ServiceReport, 'id' | 'folio' | 'folioNum'>): Promise<ServiceReport> {
+  const database = requireDb();
+  const top = await getDocs(query(collection(database, 'serviceReports'), orderBy('folioNum', 'desc'), limit(1)));
+  let next = (top.docs[0]?.data()?.folioNum || 0) + 1;
+  for (let attempt = 0; attempt < 8; attempt++, next++) {
+    const folio = `REP-${String(next).padStart(4, '0')}`;
+    const ref = doc(database, 'serviceReports', folio);
+    const report: ServiceReport = { ...data, id: folio, folio, folioNum: next };
+    const created = await runTransaction(database, async tx => {
+      if ((await tx.get(ref)).exists()) return false;
+      tx.set(ref, cleanForFirestore(report));
+      return true;
+    });
+    if (created) return report;
+  }
+  throw new Error('No se pudo reservar un folio, intenta de nuevo.');
+}
+
+export async function deleteServiceReport(id: string) {
+  const database = requireDb();
+  const photos = await getDocs(query(collection(database, 'serviceReportPhotos'), where('reportId', '==', id)));
+  await Promise.all(photos.docs.map(p => deleteDoc(p.ref)));
+  await deleteDoc(doc(database, 'serviceReports', id));
+}
+
+export function subscribeToReportPhotos(reportId: string, onData: (rows: ServiceReportPhoto[]) => void, onError: (error: Error) => void): Unsubscribe {
+  const database = requireDb();
+  return onSnapshot(
+    query(collection(database, 'serviceReportPhotos'), where('reportId', '==', reportId || '__none__'), limit(20)),
+    snapshot => onData(snapshot.docs.map(item => ({ id: item.id, ...item.data() }) as ServiceReportPhoto).sort((a, b) => a.at - b.at)),
+    error => onError(error)
+  );
+}
+
+export async function addReportPhoto(reportId: string, photo: { mime: string; size: number; dataBase64: string; by: string }) {
+  const database = requireDb();
+  const id = `ph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const ref = doc(database, 'serviceReportPhotos', id);
+  await setDoc(ref, { id, reportId, ...photo, at: Date.now() });
+  await confirmWrite(ref, 'la foto');
+  await setDoc(doc(database, 'serviceReports', reportId), { photoCount: increment(1) }, { merge: true });
+}
+
+export async function deleteReportPhoto(photo: ServiceReportPhoto) {
+  const database = requireDb();
+  await deleteDoc(doc(database, 'serviceReportPhotos', photo.id));
+  if (photo.reportId) await setDoc(doc(database, 'serviceReports', photo.reportId), { photoCount: increment(-1) }, { merge: true });
 }

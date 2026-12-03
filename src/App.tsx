@@ -16,6 +16,7 @@ import { createUserByAdmin, getOrCreateUserProfile, loginWithEmail, logoutUser, 
 import { QuoteDocument } from './components/QuoteDocument';
 import { ClientFiscalDialog } from './components/ClientFiscalDialog';
 import { InvoicesModule } from './components/InvoicesModule';
+import { ServiceReportsModule } from './components/ServiceReportsModule';
 import { calculateMargin, calculateSubtotal as getQuoteSubtotal, calculateTotalCostDisplay as getTotalCostDisplay, formatSyscomPrice } from './pricing';
 import {
   deleteSharedClient,
@@ -172,7 +173,7 @@ export default function App() {
   const [manualUnit, setManualUnit] = useState('pz');
   const [manualQuantity, setManualQuantity] = useState(1);
   const [manualUnitPrice, setManualUnitPrice] = useState(0);
-  const [activeModule, setActiveModule] = useState<'inicio' | 'cotizador' | 'clientes' | 'citas' | 'seguimiento' | 'facturas' | 'inventario' | 'usuarios'>('inicio');
+  const [activeModule, setActiveModule] = useState<'inicio' | 'cotizador' | 'clientes' | 'citas' | 'seguimiento' | 'facturas' | 'reportes' | 'inventario' | 'usuarios'>('inicio');
   const [clients, setClients] = useState<ClientRecord[]>([]);
   const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
   const [inventoryRecords, setInventoryRecords] = useState<ClientInventoryRecord[]>([]);
@@ -347,7 +348,7 @@ export default function App() {
     { id: 'clientes', label: 'Clientes', icon: Users },
     { id: 'citas', label: 'Citas', icon: CalendarDays },
     { id: 'seguimiento', label: 'Seguimiento', icon: ClipboardList },
-    ...(canManageInventory ? [{ id: 'facturas' as const, label: 'Facturas', icon: FileText }] : []),
+    ...(canManageInventory ? [{ id: 'facturas' as const, label: 'Facturas', icon: FileText }, { id: 'reportes' as const, label: 'Reportes', icon: ClipboardList }] : []),
     { id: 'inventario', label: 'Inventario', icon: KeyRound },
     ...(isAdmin ? [{ id: 'usuarios' as const, label: 'Usuarios', icon: UserPlus }] : [])
   ] as const;
@@ -3339,6 +3340,7 @@ export default function App() {
                           {activeModule === 'citas' && 'Agenda Comercial'}
                           {activeModule === 'seguimiento' && 'Seguimiento de Cotizaciones'}
                           {activeModule === 'facturas' && 'Seguimiento de Facturas'}
+                          {activeModule === 'reportes' && 'Reportes de Servicio'}
                           {activeModule === 'inventario' && 'Inventario y Accesos'}
                           {activeModule === 'usuarios' && 'Usuarios y Accesos'}
                         </h1>
@@ -3731,6 +3733,10 @@ export default function App() {
                       </div>
                     </section>
                   </div>
+                )}
+
+                {activeModule === 'reportes' && canManageInventory && (
+                  <ServiceReportsModule clients={clients} userName={currentUserProfile?.name || currentUserProfile?.email || 'Usuario'} />
                 )}
 
                 {activeModule === 'facturas' && canManageInventory && (

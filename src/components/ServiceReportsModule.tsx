@@ -1,0 +1,341 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Camera, Download, FileText, Pencil, Plus, Search, Trash, Wallet, X, CheckCircle2, Clock3, BarChart3, ImageIcon } from 'lucide-react';
+import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import {
+  addReportPhoto, createServiceReport, deleteReportPhoto, deleteServiceReport, saveServiceReport,
+  subscribeToReportPhotos, subscribeToServiceReports
+} from '../sharedStore';
+import type { ClientRecord, ServiceReport, ServiceReportPhoto, ServiceReportStatus } from '../types';
+
+const DEFAULT_SERVICES = ['Levantamiento a Cliente', 'CCTV / Cámaras', 'Telefonía VoIP', 'Mantenimiento de Equipos', 'Cableado estructurado', 'Control de acceso', 'Redes / WiFi', 'Instalación', 'Soporte técnico', 'Otro'];
+const DEFAULT_PROVIDER = 'Felipe';
+const MAX_PHOTOS = 8;
+const MAX_PHOTO_BYTES = 600 * 1024; // cada foto vive en un documento de Firestore (limite 1 MB en base64)
+
+const round2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const mxn = (n: number) => (Number(n) || 0).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+const todayIso = () => new Date().toLocaleDateString('en-CA');
+const monthLabel = (ym: string) => { const [y, m] = ym.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('es-MX', { month: 'short', year: 'numeric' }); };
+const dateLabel = (iso: string) => iso ? new Date(`${iso}T12:00:00`).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' }) : '-';
+
+const blank = (): ServiceReport => ({
+  id: '', folio: '', folioNum: 0, date: todayIso(), clientId: '', clientName: '', service: '', description: '', quantity: 1, unit: '', provider: DEFAULT_PROVIDER,
+  cobro: 0, status: 'Pendiente', paidDate: '', notes: '', photoCount: 0, source: 'CRM', createdBy: '', createdAt: '', updatedAt: '', updatedBy: ''
+});
+
+// Reduce la foto (max 1600 px, JPG) hasta que quepa en un documento de Firestore
+const compressPhoto = async (file: File): Promise<{ dataBase64: string; size: number; mime: string }> => {
+  const bitmap = await createImageBitmap(file);
+  let scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  let quality = 0.78;
+  for (let i = 0; i < 6; i++) {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob: Blob | null = await new Promise(r => canvas.toBlob(r, 'image/jpeg', quality));
+    if (blob && blob.size <= MAX_PHOTO_BYTES) {
+      const dataBase64 = await new Promise<string>((resolve, reject) => { const fr = new FileReader(); fr.onload = () => resolve(String(fr.result).split(',')[1] || ''); fr.onerror = reject; fr.readAsDataURL(blob); });
+      return { dataBase64, size: blob.size, mime: 'image/jpeg' };
+    }
+    scale *= 0.8; quality = Math.max(0.5, quality - 0.06);
+  }
+  throw new Error('La foto sigue siendo muy pesada');
+};
+
+const openPhoto = (p: { mime: string; dataBase64: string }) => {
+  const bytes = Uint8Array.from(atob(p.dataBase64), c => c.charCodeAt(0));
+  window.open(URL.createObjectURL(new Blob([bytes], { type: p.mime })), '_blank');
+};
+
+type QueuedPhoto = { key: string; name: string; dataBase64: string; size: number; mime: string };
+type Props = { clients: ClientRecord[]; userName: string };
+
+const labelCls = 'mb-1 block text-[10px] font-black uppercase tracking-widest text-slate-500';
+const selectCls = 'h-10 w-full rounded-md border border-slate-200 px-3 text-sm bg-white';
+const card = 'rounded-xl border bg-white p-4 shadow-sm';
+
+export function ServiceReportsModule({ clients, userName }: Props) {
+  const [reports, setReports] = useState<ServiceReport[]>([]);
+  const [view, setView] = useState<'historial' | 'resumen'>('historial');
+  const [search, setSearch] = useState('');
+  const [month, setMonth] = useState('Todos');
+  const [provider, setProvider] = useState('Todos');
+  const [status, setStatus] = useState<'Todos' | ServiceReportStatus>('Todos');
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [form, setForm] = useState<ServiceReport | null>(null);
+  const [isNew, setIsNew] = useState(false);
+  const [queued, setQueued] = useState<QueuedPhoto[]>([]);
+  const [photos, setPhotos] = useState<ServiceReportPhoto[]>([]);
+  const [busyPhoto, setBusyPhoto] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => subscribeToServiceReports(setReports, e => toast.error(`No se pudieron cargar los reportes: ${e.message}`)), []);
+  useEffect(() => {
+    if (!form || isNew) { setPhotos([]); return; }
+    return subscribeToReportPhotos(form.id, setPhotos, e => console.error('fotos:', e));
+  }, [form?.id, isNew]);
+
+  const services = useMemo(() => Array.from(new Set([...DEFAULT_SERVICES, ...reports.map(r => r.service).filter(Boolean)])), [reports]);
+  const providers = useMemo(() => Array.from(new Set([DEFAULT_PROVIDER, 'TecnoPatch', ...reports.map(r => r.provider).filter(Boolean)])), [reports]);
+  const months = useMemo(() => Array.from(new Set(reports.map(r => (r.date || '').slice(0, 7)).filter(Boolean))).sort().reverse(), [reports]);
+
+  const visible = reports.filter(r => {
+    if (month !== 'Todos' && !(r.date || '').startsWith(month)) return false;
+    if (provider !== 'Todos' && r.provider !== provider) return false;
+    if (status !== 'Todos' && r.status !== status) return false;
+    const q = search.trim().toLowerCase();
+    return !q || `${r.folio} ${r.clientName} ${r.service} ${r.description} ${r.provider}`.toLowerCase().includes(q);
+  });
+  const visTotal = visible.reduce((s, r) => s + (r.cobro || 0), 0);
+  const visPending = visible.filter(r => r.status === 'Pendiente').reduce((s, r) => s + (r.cobro || 0), 0);
+
+  const thisMonth = todayIso().slice(0, 7);
+  const stats = useMemo(() => {
+    const pend = reports.filter(r => r.status === 'Pendiente');
+    const mRep = reports.filter(r => (r.date || '').startsWith(thisMonth));
+    return {
+      pending: pend.reduce((s, r) => s + (r.cobro || 0), 0), pendingCount: pend.length,
+      paidMonth: reports.filter(r => r.status === 'Pagado' && (r.paidDate || r.date || '').startsWith(thisMonth)).reduce((s, r) => s + (r.cobro || 0), 0),
+      monthCount: mRep.length, monthTotal: mRep.reduce((s, r) => s + (r.cobro || 0), 0)
+    };
+  }, [reports, thisMonth]);
+
+  const byProvider = useMemo(() => {
+    const map = new Map<string, { n: number; pend: number; paid: number }>();
+    for (const r of reports) {
+      const k = r.provider || 'Sin proveedor';
+      const e = map.get(k) || { n: 0, pend: 0, paid: 0 };
+      e.n++; if (r.status === 'Pendiente') e.pend += r.cobro || 0; else e.paid += r.cobro || 0;
+      map.set(k, e);
+    }
+    return [...map.entries()].sort((a, b) => b[1].pend - a[1].pend);
+  }, [reports]);
+  const byMonth = useMemo(() => {
+    const map = new Map<string, { n: number; total: number; pend: number; paid: number }>();
+    for (const r of reports) {
+      const k = (r.date || '').slice(0, 7); if (!k) continue;
+      const e = map.get(k) || { n: 0, total: 0, pend: 0, paid: 0 };
+      e.n++; e.total += r.cobro || 0; if (r.status === 'Pendiente') e.pend += r.cobro || 0; else e.paid += r.cobro || 0;
+      map.set(k, e);
+    }
+    return [...map.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 12);
+  }, [reports]);
+
+  const openNew = () => { setForm({ ...blank() }); setIsNew(true); setQueued([]); };
+  const openEdit = (r: ServiceReport) => { setForm({ ...r }); setIsNew(false); setQueued([]); };
+  const patch = (p: Partial<ServiceReport>) => setForm(f => f ? { ...f, ...p } : f);
+  const setClientText = (text: string) => {
+    const c = clients.find(x => (x.company || x.name).toLowerCase() === text.trim().toLowerCase());
+    patch({ clientName: text, clientId: c ? c.id : '' });
+  };
+
+  const addFiles = async (files: FileList | null) => {
+    if (!files || !form) return;
+    const total = (isNew ? queued.length : photos.length);
+    if (total + files.length > MAX_PHOTOS) { toast.error(`Maximo ${MAX_PHOTOS} fotos por reporte.`); return; }
+    setBusyPhoto(true);
+    try {
+      for (const file of Array.from(files)) {
+        if (!file.type.startsWith('image/')) { toast.error(`${file.name}: solo se aceptan imagenes.`); continue; }
+        const c = await compressPhoto(file);
+        if (isNew) setQueued(q => [...q, { key: `${Date.now()}-${Math.random()}`, name: file.name, ...c }]);
+        else await addReportPhoto(form.id, { mime: c.mime, size: c.size, dataBase64: c.dataBase64, by: userName });
+      }
+    } catch (e: any) { toast.error(`No se pudo agregar la foto: ${e?.message || e}`); }
+    finally { setBusyPhoto(false); if (fileRef.current) fileRef.current.value = ''; }
+  };
+
+  const save = async () => {
+    if (!form) return;
+    if (!form.clientName.trim()) { toast.error('Escribe el cliente.'); return; }
+    if (!form.service.trim()) { toast.error('Escribe o elige el servicio.'); return; }
+    if (!form.provider.trim()) { toast.error('Escribe el proveedor.'); return; }
+    const now = new Date().toISOString();
+    const base = {
+      ...form, clientName: form.clientName.trim(), service: form.service.trim(), provider: form.provider.trim(), description: form.description.trim(), notes: form.notes.trim(),
+      quantity: Number(form.quantity) || 0, cobro: round2(form.cobro), paidDate: form.status === 'Pagado' ? (form.paidDate || todayIso()) : '', updatedAt: now, updatedBy: userName
+    };
+    try {
+      setSaving(true);
+      if (isNew) {
+        const { id, folio, folioNum, ...rest } = base;
+        const created = await createServiceReport({ ...rest, photoCount: 0, source: 'CRM', createdBy: userName, createdAt: now });
+        for (const q of queued) await addReportPhoto(created.id, { mime: q.mime, size: q.size, dataBase64: q.dataBase64, by: userName });
+        toast.success(`Reporte ${created.folio} guardado`);
+      } else {
+        await saveServiceReport(base);
+        toast.success('Reporte actualizado');
+      }
+      setForm(null);
+    } catch (e: any) { toast.error(`No se pudo guardar: ${e?.message || e}`); }
+    finally { setSaving(false); }
+  };
+
+  const setPaid = async (rows: ServiceReport[], paid: boolean) => {
+    try {
+      const now = new Date().toISOString();
+      await Promise.all(rows.map(r => saveServiceReport({ ...r, status: paid ? 'Pagado' : 'Pendiente', paidDate: paid ? todayIso() : '', updatedAt: now, updatedBy: userName })));
+      toast.success(paid ? `${rows.length} marcado(s) como pagado` : `${rows.length} marcado(s) como pendiente`);
+      setSelected(new Set());
+    } catch (e: any) { toast.error(`No se pudo actualizar: ${e?.message || e}`); }
+  };
+
+  const remove = async (r: ServiceReport) => {
+    if (!window.confirm(`Eliminar el reporte ${r.folio} de ${r.clientName}? Se borran tambien sus fotos.`)) return;
+    try { await deleteServiceReport(r.id); toast.success('Reporte eliminado'); } catch (e: any) { toast.error(`No se pudo eliminar: ${e?.message || e}`); }
+  };
+
+  const exportCsv = (rows: ServiceReport[]) => {
+    const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const head = ['Folio', 'Fecha', 'Cliente', 'Servicio', 'Descripcion', 'Cantidad', 'Unidad', 'Proveedor', 'Cobro', 'Estado', 'Fecha de pago', 'Fotos', 'Origen', 'Capturo'];
+    const lines = rows.map(r => [r.folio, r.date, r.clientName, r.service, r.description, r.quantity, r.unit, r.provider, r.cobro, r.status, r.paidDate, r.photoCount || 0, r.source, r.createdBy].map(esc).join(','));
+    const blob = new Blob(['﻿' + [head.map(esc).join(','), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob); const a = document.createElement('a');
+    a.href = url; a.download = `reportes-servicio-${todayIso()}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
+  const selRows = reports.filter(r => selected.has(r.id));
+  const selTotal = selRows.reduce((s, r) => s + (r.cobro || 0), 0);
+  const allVisibleSelected = visible.length > 0 && visible.every(r => selected.has(r.id));
+
+  return (
+    <div className="space-y-5">
+      <div className="flex gap-2">
+        <Button variant={view === 'historial' ? 'default' : 'outline'} onClick={() => setView('historial')}><FileText size={14} className="mr-2" />Historial</Button>
+        <Button variant={view === 'resumen' ? 'default' : 'outline'} onClick={() => setView('resumen')}><BarChart3 size={14} className="mr-2" />Resumen</Button>
+      </div>
+
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+        <div className={card}><p className={`${labelCls} flex items-center gap-1`}><Clock3 size={11} /> Pendiente de pago</p><p className="text-xl font-black text-amber-600">{mxn(stats.pending)}</p><p className="text-xs text-slate-500">{stats.pendingCount} reportes</p></div>
+        <div className={card}><p className={`${labelCls} flex items-center gap-1`}><CheckCircle2 size={11} /> Pagado este mes</p><p className="text-xl font-black text-emerald-600">{mxn(stats.paidMonth)}</p></div>
+        <div className={card}><p className={labelCls}>Reportes del mes</p><p className="text-xl font-black text-slate-900">{stats.monthCount}</p></div>
+        <div className={card}><p className={labelCls}>Cobro del mes</p><p className="text-xl font-black text-slate-900">{mxn(stats.monthTotal)}</p></div>
+      </div>
+
+      {view === 'resumen' ? (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+          <div className="rounded-xl border bg-white shadow-sm overflow-hidden">
+            <h3 className="p-4 pb-2 text-sm font-black text-slate-800">Por proveedor</h3>
+            <table className="w-full text-sm"><thead className="bg-slate-50 text-[10px] uppercase tracking-widest text-slate-500"><tr><th className="p-3 text-left">Proveedor</th><th className="p-3 text-right">Reportes</th><th className="p-3 text-right">Pendiente</th><th className="p-3 text-right">Pagado</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">{byProvider.map(([k, v]) => <tr key={k}><td className="p-3 font-bold">{k}</td><td className="p-3 text-right">{v.n}</td><td className="p-3 text-right font-bold text-amber-600">{mxn(v.pend)}</td><td className="p-3 text-right text-emerald-600">{mxn(v.paid)}</td></tr>)}
+                {!byProvider.length && <tr><td colSpan={4} className="p-6 text-center text-slate-400 font-bold">Sin reportes todavia.</td></tr>}</tbody></table>
+          </div>
+          <div className="rounded-xl border bg-white shadow-sm overflow-hidden">
+            <h3 className="p-4 pb-2 text-sm font-black text-slate-800">Por mes</h3>
+            <table className="w-full text-sm"><thead className="bg-slate-50 text-[10px] uppercase tracking-widest text-slate-500"><tr><th className="p-3 text-left">Mes</th><th className="p-3 text-right">Reportes</th><th className="p-3 text-right">Total</th><th className="p-3 text-right">Pendiente</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">{byMonth.map(([k, v]) => <tr key={k}><td className="p-3 font-bold capitalize">{monthLabel(k)}</td><td className="p-3 text-right">{v.n}</td><td className="p-3 text-right">{mxn(v.total)}</td><td className="p-3 text-right text-amber-600">{mxn(v.pend)}</td></tr>)}
+                {!byMonth.length && <tr><td colSpan={4} className="p-6 text-center text-slate-400 font-bold">Sin reportes todavia.</td></tr>}</tbody></table>
+          </div>
+        </div>
+      ) : (
+        <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <div className="p-3 border-b border-slate-100 flex flex-col gap-2">
+            <div className="flex flex-col lg:flex-row gap-2">
+              <div className="relative flex-1"><Search size={14} className="absolute left-3 top-3 text-slate-400" /><Input className="pl-9" placeholder="Buscar cliente, servicio, folio..." value={search} onChange={e => setSearch(e.target.value)} /></div>
+              <select className={selectCls + ' lg:max-w-[170px]'} value={month} onChange={e => setMonth(e.target.value)}><option value="Todos">Todos los meses</option>{months.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}</select>
+              <select className={selectCls + ' lg:max-w-[170px]'} value={provider} onChange={e => setProvider(e.target.value)}><option value="Todos">Todos los proveedores</option>{providers.map(p => <option key={p} value={p}>{p}</option>)}</select>
+              <select className={selectCls + ' lg:max-w-[150px]'} value={status} onChange={e => setStatus(e.target.value as any)}><option value="Todos">Todos los estados</option><option value="Pendiente">Pendiente</option><option value="Pagado">Pagado</option></select>
+            </div>
+            <div className="flex flex-wrap gap-2 justify-between items-center">
+              <p className="text-xs text-slate-500">{visible.length} reportes · total {mxn(visTotal)} · pendiente <b className="text-amber-600">{mxn(visPending)}</b></p>
+              <div className="flex gap-2">
+                <Button variant="outline" onClick={() => exportCsv(visible)} disabled={!visible.length}><Download size={14} className="mr-2" />Excel (CSV)</Button>
+                <Button onClick={openNew}><Plus size={14} className="mr-2" />Nuevo reporte</Button>
+              </div>
+            </div>
+            {selected.size > 0 && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg bg-blue-50 border border-blue-100 p-2 text-sm">
+                <b>{selected.size} seleccionado(s) · {mxn(selTotal)}</b>
+                <Button size="sm" onClick={() => setPaid(selRows, true)}><Wallet size={13} className="mr-1" />Marcar pagados</Button>
+                <Button size="sm" variant="outline" onClick={() => setPaid(selRows, false)}>Marcar pendientes</Button>
+                <Button size="sm" variant="outline" onClick={() => exportCsv(selRows)}>CSV de la seleccion</Button>
+                <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>Quitar seleccion</Button>
+              </div>
+            )}
+          </div>
+
+          {visible.length === 0 ? (
+            <div className="p-10 text-center text-slate-400 font-bold">{reports.length ? 'No hay reportes con esos filtros.' : 'Aun no hay reportes. Crea el primero aqui o dictaselo a Nova por WhatsApp.'}</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 text-[10px] uppercase tracking-widest text-slate-500">
+                  <tr><th className="p-3 w-8"><input type="checkbox" checked={allVisibleSelected} onChange={e => setSelected(e.target.checked ? new Set(visible.map(r => r.id)) : new Set())} /></th>
+                    <th className="p-3 text-left">Folio</th><th className="p-3 text-left">Fecha</th><th className="p-3 text-left">Cliente</th><th className="p-3 text-left">Servicio</th><th className="p-3 text-left">Proveedor</th><th className="p-3 text-right">Cobro</th><th className="p-3 text-left">Estado</th><th className="p-3" /></tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visible.map(r => (
+                    <tr key={r.id} className="hover:bg-slate-50">
+                      <td className="p-3"><input type="checkbox" checked={selected.has(r.id)} onChange={e => { const n = new Set(selected); e.target.checked ? n.add(r.id) : n.delete(r.id); setSelected(n); }} /></td>
+                      <td className="p-3 font-black text-blue-600 whitespace-nowrap">{r.folio}{r.source === 'WhatsApp' && <span className="ml-1 text-[10px] text-emerald-600" title="Capturado por WhatsApp">WA</span>}</td>
+                      <td className="p-3 whitespace-nowrap">{dateLabel(r.date)}</td>
+                      <td className="p-3 text-slate-800 font-medium">{r.clientName}</td>
+                      <td className="p-3 text-slate-600"><div>{r.service}</div>{(r.quantity > 1 || r.unit) && <div className="text-[11px] text-slate-400">{r.quantity} {r.unit}</div>}{(r.photoCount || 0) > 0 && <div className="text-[11px] text-slate-400 flex items-center gap-1"><Camera size={10} />{r.photoCount}</div>}</td>
+                      <td className="p-3 font-bold">{r.provider}</td>
+                      <td className={`p-3 text-right font-black whitespace-nowrap ${r.cobro < 0 ? 'text-red-600' : 'text-emerald-600'}`}>{mxn(r.cobro)}</td>
+                      <td className="p-3"><Badge className={`text-[10px] ${r.status === 'Pagado' ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>{r.status}</Badge></td>
+                      <td className="p-3"><div className="flex gap-1 justify-end">
+                        <Button variant="ghost" size="icon" title={r.status === 'Pagado' ? 'Marcar pendiente' : 'Marcar pagado'} onClick={() => setPaid([r], r.status !== 'Pagado')}><Wallet size={15} /></Button>
+                        <Button variant="ghost" size="icon" title="Editar" onClick={() => openEdit(r)}><Pencil size={15} /></Button>
+                        <Button variant="ghost" size="icon" title="Eliminar" className="text-slate-400 hover:text-red-600" onClick={() => remove(r)}><Trash size={15} /></Button>
+                      </div></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      <Dialog open={!!form} onOpenChange={o => { if (!o) setForm(null); }}>
+        <DialogContent className="w-[calc(100vw-1.5rem)] sm:max-w-2xl max-h-[92vh] overflow-y-auto rounded-2xl">
+          <DialogHeader className="pr-10"><DialogTitle className="text-xl font-black">{isNew ? 'Nuevo reporte de servicio' : `Reporte ${form?.folio}`}</DialogTitle><DialogDescription>Trabajo realizado, con cantidad, cobro y fotos de evidencia.</DialogDescription></DialogHeader>
+          {form && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div><label className={labelCls}>Fecha del servicio</label><Input type="date" value={form.date} onChange={e => patch({ date: e.target.value })} /></div>
+              <div><label className={labelCls}>Proveedor / quien lo hizo</label><Input list="rep-providers" value={form.provider} onChange={e => patch({ provider: e.target.value })} /><datalist id="rep-providers">{providers.map(p => <option key={p} value={p} />)}</datalist></div>
+              <div className="sm:col-span-2"><label className={labelCls}>Cliente</label><Input list="rep-clients" value={form.clientName} placeholder="Escribe o elige un cliente del CRM" onChange={e => setClientText(e.target.value)} /><datalist id="rep-clients">{clients.map(c => <option key={c.id} value={c.company || c.name} />)}</datalist>
+                {form.clientName && !form.clientId && <p className="mt-1 text-[11px] text-slate-400">No coincide con un cliente del CRM; se guarda solo con el nombre.</p>}</div>
+              <div className="sm:col-span-2"><label className={labelCls}>Servicio</label><Input list="rep-services" value={form.service} onChange={e => patch({ service: e.target.value })} /><datalist id="rep-services">{services.map(s => <option key={s} value={s} />)}</datalist></div>
+              <div><label className={labelCls}>Cantidad</label><Input type="number" min={0} step="any" value={form.quantity || ''} onChange={e => patch({ quantity: Number(e.target.value) || 0 })} /></div>
+              <div><label className={labelCls}>Unidad (camaras, equipos, horas...)</label><Input value={form.unit} onChange={e => patch({ unit: e.target.value })} /></div>
+              <div className="sm:col-span-2"><label className={labelCls}>Descripcion del trabajo</label><textarea className="w-full min-h-[80px] rounded-lg border border-slate-200 p-3 text-sm outline-none focus:ring-1 focus:ring-blue-600" value={form.description} onChange={e => patch({ description: e.target.value })} /></div>
+              <div><label className={labelCls}>Cobro (MXN, puede ser negativo)</label><Input type="number" step="0.01" value={form.cobro || ''} onChange={e => patch({ cobro: Number(e.target.value) || 0 })} /></div>
+              <div><label className={labelCls}>Estado</label><select className={selectCls} value={form.status} onChange={e => patch({ status: e.target.value as ServiceReportStatus })}><option value="Pendiente">Pendiente</option><option value="Pagado">Pagado</option></select></div>
+              {form.status === 'Pagado' && <div><label className={labelCls}>Fecha de pago</label><Input type="date" value={form.paidDate} onChange={e => patch({ paidDate: e.target.value })} /></div>}
+              <div className="sm:col-span-2"><label className={labelCls}>Notas internas</label><Input value={form.notes} onChange={e => patch({ notes: e.target.value })} /></div>
+
+              <div className="sm:col-span-2 border-t border-slate-100 pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className={labelCls + ' mb-0'}>Fotos ({isNew ? queued.length : photos.length}/{MAX_PHOTOS})</label>
+                  <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={e => addFiles(e.target.files)} />
+                  <Button variant="outline" size="sm" disabled={busyPhoto} onClick={() => fileRef.current?.click()}><Camera size={14} className="mr-2" />{busyPhoto ? 'Procesando...' : 'Agregar fotos'}</Button>
+                </div>
+                {(isNew ? queued.length : photos.length) === 0 ? (
+                  <p className="mt-2 text-xs text-slate-400 flex items-center gap-1"><ImageIcon size={12} /> Sin fotos. Tambien se pueden mandar por WhatsApp a Nova justo despues de dictar el reporte.</p>
+                ) : (
+                  <div className="mt-2 grid grid-cols-3 sm:grid-cols-4 gap-2">
+                    {(isNew ? queued.map(q => ({ id: q.key, mime: q.mime, dataBase64: q.dataBase64, size: q.size })) : photos).map((p: any) => (
+                      <div key={p.id} className="relative group rounded-lg overflow-hidden border border-slate-200 aspect-square bg-slate-100">
+                        <img src={`data:${p.mime};base64,${p.dataBase64}`} alt="Evidencia" className="w-full h-full object-cover cursor-zoom-in" onClick={() => openPhoto(p)} />
+                        <button className="absolute top-1 right-1 rounded-full bg-black/60 text-white p-1" title="Quitar foto" onClick={() => isNew ? setQueued(q => q.filter(x => x.key !== p.id)) : deleteReportPhoto(p).catch((e: any) => toast.error(`No se pudo borrar: ${e?.message || e}`))}><X size={12} /></button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="sm:col-span-2 flex justify-end gap-2"><Button variant="ghost" onClick={() => setForm(null)}>Cancelar</Button><Button onClick={save} disabled={saving || busyPhoto}>{saving ? 'Guardando...' : 'Guardar reporte'}</Button></div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

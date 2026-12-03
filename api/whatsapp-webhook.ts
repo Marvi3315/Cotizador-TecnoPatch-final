@@ -1,4 +1,5 @@
 import { getAdminDb } from './_lib/firebaseAdmin.js';
+import { saveReportPhoto, countReportPhotos, REPORT_MAX_PHOTOS, REPORT_PHOTO_WINDOW_MS } from './_lib/reports.js';
 import { sendWhatsAppText, uploadWhatsAppMedia, sendWhatsAppDocument, downloadWhatsAppMedia } from './_lib/whatsapp.js';
 import { runAgent, tryFastPath, emptyState, emptyDraft, type AgentState } from './_lib/agent.js';
 import OpenAI, { toFile } from 'openai';
@@ -209,6 +210,8 @@ export default async function handler(req: any, res: any) {
     }
 
     let userText: string | undefined;
+    let imageMedia: { buffer: Buffer; mimeType: string } | null = null;
+    let imageCaption = '';
 
     if (message.type === 'text') {
       userText = message.text?.body?.trim();
@@ -232,17 +235,12 @@ export default async function handler(req: any, res: any) {
       try {
         const mediaId = message.image?.id;
         if (!mediaId) throw new Error('Sin id de imagen');
-        const caption = message.image?.caption?.trim();
-        const { buffer, mimeType } = await downloadWhatsAppMedia(mediaId);
-        const description = await analyzeImage(buffer, mimeType, caption);
-        userText = `[El vendedor mando una imagen. Esto es lo que se ve en la foto:]\n${description}${caption ? `\n\n[Comentario del vendedor junto a la foto: "${caption}"]` : ''}`;
+        imageCaption = message.image?.caption?.trim() || '';
+        imageMedia = await downloadWhatsAppMedia(mediaId);
+        userText = '[imagen]'; // se analiza (o se adjunta a un reporte) cuando ya se conoce el estado de la sesion
       } catch (err) {
-        console.error('Error analizando imagen (descarga o vision):', err);
+        console.error('Error descargando imagen:', err);
         await sendWhatsAppText(from, 'No pude ver bien tu imagen. ¿Me la mandas de nuevo o me la describes por texto?');
-        return res.status(200).json({ ok: true });
-      }
-      if (!userText) {
-        await sendWhatsAppText(from, 'No logre entender la imagen. ¿Me la describes por texto?');
         return res.status(200).json({ ok: true });
       }
     } else {
@@ -301,6 +299,43 @@ export default async function handler(req: any, res: any) {
     const saveSession = async (extra: ChatMessage[]) => {
       await sessionRef.set({ messages: [...priorMessages, ...extra].slice(-30), state, updatedAt: Date.now() }, { merge: true });
     };
+
+    // Fotos: si hay un reporte de servicio reciente (o la foto dice que es evidencia) se guarda en el reporte; si no, se lee con vision
+    if (imageMedia) {
+      const recent = state.lastReport && Date.now() - state.lastReport.at < REPORT_PHOTO_WINDOW_MS && !state.draft.items.length;
+      const wantsReport = /reporte|evidencia|servicio|trabajo|instalaci/i.test(imageCaption);
+      if (recent || wantsReport) {
+        try {
+          let reply: string;
+          if (recent && state.lastReport) {
+            const n = (await countReportPhotos(db, state.lastReport.id));
+            if (n >= REPORT_MAX_PHOTOS) reply = `El reporte ${state.lastReport.folio} ya tiene el maximo de ${REPORT_MAX_PHOTOS} fotos.`;
+            else {
+              await saveReportPhoto(db, { reportId: state.lastReport.id, from, by: senderName, buffer: imageMedia.buffer, mime: imageMedia.mimeType });
+              state.lastReport.at = Date.now();
+              reply = `Foto agregada a ${state.lastReport.folio} (${n + 1} ${n + 1 === 1 ? 'foto' : 'fotos'}).`;
+            }
+          } else {
+            await saveReportPhoto(db, { reportId: null, from, by: senderName, buffer: imageMedia.buffer, mime: imageMedia.mimeType });
+            reply = 'Foto guardada. Dictame el reporte (cliente, servicio y cobro) y se la agrego.';
+          }
+          await sendWhatsAppText(from, reply);
+          await saveSession([{ role: 'user', content: `[Foto del trabajo${imageCaption ? `: ${imageCaption}` : ''}]` }, { role: 'assistant', content: reply }]);
+        } catch (err) {
+          console.error('Error guardando foto de reporte:', err);
+          await sendWhatsAppText(from, 'No pude guardar esa foto. ¿Me la mandas otra vez?');
+        }
+        return res.status(200).json({ ok: true });
+      }
+      try {
+        const description = await analyzeImage(imageMedia.buffer, imageMedia.mimeType, imageCaption);
+        userText = `[El vendedor mando una imagen. Esto es lo que se ve en la foto:]\n${description}${imageCaption ? `\n\n[Comentario del vendedor junto a la foto: "${imageCaption}"]` : ''}`;
+      } catch (err) {
+        console.error('Error analizando imagen:', err);
+        await sendWhatsAppText(from, 'No pude ver bien tu imagen. ¿Me la mandas de nuevo o me la describes por texto?');
+        return res.status(200).json({ ok: true });
+      }
+    }
 
     // Comando rapido para empezar de cero
     if (userText.length < 40 && /^\s*(cancela(r)?|borra(r)?|olvida(lo)?|empezar de nuevo|empecemos de nuevo|nueva cotizaci[oó]n|reiniciar?)(?![a-záéíóúñ])/i.test(userText)) {

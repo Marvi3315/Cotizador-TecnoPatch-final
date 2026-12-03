@@ -75,6 +75,15 @@ service cloud.firestore {
       allow read, write: if activeUser() && userProfile().data.role in ['admin', 'ventas'];
     }
 
+    // Reportes de servicio (trabajos de proveedores) y sus fotos: solo admin y ventas
+    match /serviceReports/{doc} {
+      allow read, write: if activeUser() && userProfile().data.role in ['admin', 'ventas'];
+    }
+
+    match /serviceReportPhotos/{doc} {
+      allow read, write: if activeUser() && userProfile().data.role in ['admin', 'ventas'];
+    }
+
     match /clientInventory/{doc} {
       allow read: if activeUser();
       allow write: if activeUser() && userProfile().data.role in ['admin', 'ventas'];
