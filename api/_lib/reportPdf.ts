@@ -2,7 +2,7 @@ import { jsPDF } from 'jspdf';
 import { LOGO_BASE64 } from './logoBase64.js';
 import { balanceOf, isInternal, paidOf, paymentsOf } from './reports.js';
 
-const mxn = (n: number) => (Number(n) || 0).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+const money = (n: number, cur?: string) => (Number(n) || 0).toLocaleString(cur === 'USD' ? 'en-US' : 'es-MX', { style: 'currency', currency: cur === 'USD' ? 'USD' : 'MXN' }) + (cur === 'USD' ? ' USD' : ' MXN');
 const dateLabel = (iso: string) => iso ? new Date(`${iso}T12:00:00`).toLocaleDateString('es-MX', { day: '2-digit', month: 'long', year: 'numeric' }) : '-';
 
 const imageSize = async (b64: string): Promise<{ width: number; height: number }> => {
@@ -18,6 +18,7 @@ export async function buildReportPdfBuffer(r: any, photos: any[], mode: 'cliente
   const W = 215.9, H = 279.4, M = 14, CW = W - M * 2;
   const blue: [number, number, number] = [30, 64, 175], gray: [number, number, number] = [100, 116, 139], dark: [number, number, number] = [15, 23, 42];
   let y = 0;
+  const mxn = (n: number) => money(n, r.currency);
 
   const header = async () => {
     doc.setFillColor(...blue); doc.rect(0, 0, W, 26, 'F');

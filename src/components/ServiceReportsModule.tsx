@@ -20,13 +20,16 @@ const MAX_PHOTO_BYTES = 600 * 1024; // cada foto vive en un documento de Firesto
 
 const round2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const mxn = (n: number) => (Number(n) || 0).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+const usd = (n: number) => (Number(n) || 0).toLocaleString('en-US', { style: 'currency', currency: 'USD' }) + ' USD';
+const isUsd = (r: { currency?: string }) => r.currency === 'USD';
+const fmtR = (r: { currency?: string }, n: number) => (isUsd(r) ? usd(n) : mxn(n));
 const todayIso = () => new Date().toLocaleDateString('en-CA');
 const monthLabel = (ym: string) => { const [y, m] = ym.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('es-MX', { month: 'short', year: 'numeric' }); };
 const dateLabel = (iso: string) => iso ? new Date(`${iso}T12:00:00`).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' }) : '-';
 
 const blank = (): ServiceReport => ({
   id: '', folio: '', folioNum: 0, date: todayIso(), clientId: '', clientName: '', service: '', description: '', quantity: 1, unit: '', provider: DEFAULT_PROVIDER,
-  cobro: 0, status: 'Pendiente', kind: 'Servicio', payments: [], paidDate: '', notes: '', photoCount: 0, source: 'CRM', createdBy: '', createdAt: '', updatedAt: '', updatedBy: ''
+  cobro: 0, currency: 'MXN', status: 'Pendiente', kind: 'Servicio', payments: [], paidDate: '', notes: '', photoCount: 0, source: 'CRM', createdBy: '', createdAt: '', updatedAt: '', updatedBy: ''
 });
 
 // Reduce la foto (max 1600 px, JPG) hasta que quepa en un documento de Firestore
@@ -120,14 +123,16 @@ export function ServiceReportsModule({ clients, userName }: Props) {
     const q = search.trim().toLowerCase();
     return !q || `${r.folio} ${r.clientName} ${r.service} ${r.description} ${r.provider}`.toLowerCase().includes(q);
   });
-  const billable = (rows: ServiceReport[]) => rows.filter(r => !isInternal(r));
+  const billable = (rows: ServiceReport[]) => rows.filter(r => !isInternal(r) && !isUsd(r));
+  const visUsd = visible.filter(r => !isInternal(r) && isUsd(r));
+  const visUsdTotal = visUsd.reduce((s, r) => s + (r.cobro || 0), 0);
   const visTotal = billable(visible).reduce((s, r) => s + (r.cobro || 0), 0);
   const visPending = billable(visible).reduce((s, r) => s + balanceOf(r), 0);
-  const visInternal = visible.length - billable(visible).length;
+  const visInternal = visible.filter(r => isInternal(r)).length;
 
   const thisMonth = todayIso().slice(0, 7);
   const stats = useMemo(() => {
-    const real = reports.filter(r => !isInternal(r));
+    const real = reports.filter(r => !isInternal(r) && !isUsd(r));
     const pend = real.filter(r => balanceOf(r) > 0.004);
     const mRep = real.filter(r => (r.date || '').startsWith(thisMonth));
     return {
@@ -139,7 +144,7 @@ export function ServiceReportsModule({ clients, userName }: Props) {
 
   const byProvider = useMemo(() => {
     const map = new Map<string, { n: number; pend: number; paid: number }>();
-    for (const r of reports.filter(x => !isInternal(x))) {
+    for (const r of reports.filter(x => !isInternal(x) && !isUsd(x))) {
       const k = r.provider || 'Sin proveedor';
       const e = map.get(k) || { n: 0, pend: 0, paid: 0 };
       e.n++; e.pend += balanceOf(r); e.paid += paidOf(r);
@@ -149,7 +154,7 @@ export function ServiceReportsModule({ clients, userName }: Props) {
   }, [reports]);
   const byMonth = useMemo(() => {
     const map = new Map<string, { n: number; total: number; pend: number; paid: number }>();
-    for (const r of reports.filter(x => !isInternal(x))) {
+    for (const r of reports.filter(x => !isInternal(x) && !isUsd(x))) {
       const k = (r.date || '').slice(0, 7); if (!k) continue;
       const e = map.get(k) || { n: 0, total: 0, pend: 0, paid: 0 };
       e.n++; e.total += r.cobro || 0; e.pend += balanceOf(r); e.paid += paidOf(r);
@@ -238,8 +243,8 @@ export function ServiceReportsModule({ clients, userName }: Props) {
 
   const exportCsv = (rows: ServiceReport[]) => {
     const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const head = ['Folio', 'Fecha', 'Cliente', 'Servicio', 'Descripcion', 'Cantidad', 'Unidad', 'Proveedor', 'Tipo', 'Cobro', 'Pagado', 'Saldo', 'Estado', 'Fecha de pago', 'Fotos', 'Origen', 'Capturo'];
-    const lines = rows.map(r => [r.folio, r.date, r.clientName, r.service, r.description, r.quantity, r.unit, r.provider, r.kind || 'Servicio', r.cobro, paidOf(r), balanceOf(r), r.status, r.paidDate, r.photoCount || 0, r.source, r.createdBy].map(esc).join(','));
+    const head = ['Folio', 'Fecha', 'Cliente', 'Servicio', 'Descripcion', 'Cantidad', 'Unidad', 'Proveedor', 'Tipo', 'Moneda', 'Cobro', 'Pagado', 'Saldo', 'Estado', 'Fecha de pago', 'Fotos', 'Origen', 'Capturo'];
+    const lines = rows.map(r => [r.folio, r.date, r.clientName, r.service, r.description, r.quantity, r.unit, r.provider, r.kind || 'Servicio', r.currency === 'USD' ? 'USD' : 'MXN', r.cobro, paidOf(r), balanceOf(r), r.status, r.paidDate, r.photoCount || 0, r.source, r.createdBy].map(esc).join(','));
     const blob = new Blob(['﻿' + [head.map(esc).join(','), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob); const a = document.createElement('a');
     a.href = url; a.download = `reportes-servicio-${todayIso()}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
@@ -289,7 +294,7 @@ export function ServiceReportsModule({ clients, userName }: Props) {
               <select className={selectCls + ' lg:max-w-[150px]'} value={kindFilter} onChange={e => setKindFilter(e.target.value as any)}><option value="Todos">Todos los tipos</option>{REPORT_KINDS.map(k => <option key={k} value={k}>{k}</option>)}</select>
             </div>
             <div className="flex flex-wrap gap-2 justify-between items-center">
-              <p className="text-xs text-slate-500">{visible.length} reportes · total {mxn(visTotal)} · por pagar <b className="text-amber-600">{mxn(visPending)}</b>{visInternal > 0 && <> · {visInternal} interno(s)</>}</p>
+              <p className="text-xs text-slate-500">{visible.length} reportes · total {mxn(visTotal)} · por pagar <b className="text-amber-600">{mxn(visPending)}</b>{visUsd.length > 0 && <> · {visUsd.length} en USD ({usd(visUsdTotal)})</>}{visInternal > 0 && <> · {visInternal} interno(s)</>}</p>
               <div className="flex gap-2">
                 <Button variant="outline" onClick={() => exportCsv(visible)} disabled={!visible.length}><Download size={14} className="mr-2" />Excel (CSV)</Button>
                 <Button onClick={openNew}><Plus size={14} className="mr-2" />Nuevo reporte</Button>
@@ -324,7 +329,7 @@ export function ServiceReportsModule({ clients, userName }: Props) {
                       <td className="p-3 text-slate-800 font-medium">{r.clientName}</td>
                       <td className="p-3 text-slate-600"><div>{r.service}</div>{(r.quantity > 1 || r.unit) && <div className="text-[11px] text-slate-400">{r.quantity} {r.unit}</div>}{(r.photoCount || 0) > 0 && <div className="text-[11px] text-slate-400 flex items-center gap-1"><Camera size={10} />{r.photoCount}</div>}</td>
                       <td className="p-3 font-bold">{r.provider}</td>
-                      <td className={`p-3 text-right font-black whitespace-nowrap ${r.cobro < 0 ? 'text-red-600' : 'text-emerald-600'}`}>{mxn(r.cobro)}{r.status === 'Parcial' && <div className="text-[11px] font-bold text-amber-600">saldo {mxn(balanceOf(r))}</div>}</td>
+                      <td className={`p-3 text-right font-black whitespace-nowrap ${r.cobro < 0 ? 'text-red-600' : 'text-emerald-600'}`}>{fmtR(r, r.cobro)}{r.status === 'Parcial' && <div className="text-[11px] font-bold text-amber-600">saldo {fmtR(r, balanceOf(r))}</div>}</td>
                       <td className="p-3">{isInternal(r)
                         ? <Badge className="text-[10px] bg-violet-50 text-violet-700 border-violet-100">{r.kind}</Badge>
                         : <Badge className={`text-[10px] ${r.status === 'Pagado' ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : r.status === 'Parcial' ? 'bg-sky-50 text-sky-700 border-sky-100' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>{r.status === 'Parcial' ? 'Con abonos' : r.status}</Badge>}</td>
@@ -358,20 +363,21 @@ export function ServiceReportsModule({ clients, userName }: Props) {
               <div><label className={labelCls}>Unidad (camaras, equipos, horas...)</label><Input value={form.unit} onChange={e => patch({ unit: e.target.value })} /></div>
               <div className="sm:col-span-2"><label className={labelCls}>Descripcion del trabajo</label><textarea className="w-full min-h-[80px] rounded-lg border border-slate-200 p-3 text-sm outline-none focus:ring-1 focus:ring-blue-600" value={form.description} onChange={e => patch({ description: e.target.value })} /></div>
               <div><label className={labelCls}>Tipo de movimiento</label><select className={selectCls} value={form.kind || 'Servicio'} onChange={e => patch({ kind: e.target.value as ServiceReportKind })}>{REPORT_KINDS.map(k => <option key={k} value={k}>{k === 'Servicio' ? 'Servicio (se cobra / se paga)' : `${k} (interno, no se cobra)`}</option>)}</select></div>
-              <div><label className={labelCls}>{isInternal(form) ? 'Valor de referencia (MXN)' : 'Cobro (MXN, puede ser negativo)'}</label><Input type="number" step="0.01" value={form.cobro || ''} onChange={e => patch({ cobro: Number(e.target.value) || 0 })} /></div>
+              <div><label className={labelCls}>{isInternal(form) ? 'Valor de referencia' : 'Cobro (puede ser negativo)'} · {isUsd(form) ? 'USD' : 'MXN'}</label><Input type="number" step="0.01" value={form.cobro || ''} onChange={e => patch({ cobro: Number(e.target.value) || 0 })} /></div>
+              <div><label className={labelCls}>Moneda del pago</label><select className={selectCls} value={form.currency === 'USD' ? 'USD' : 'MXN'} onChange={e => patch({ currency: e.target.value as 'MXN' | 'USD' })}><option value="MXN">Pesos (MXN)</option><option value="USD">Dolares (USD)</option></select></div>
               {!isInternal(form) && (
                 <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className={labelCls + ' mb-0'}>Pagos al proveedor (anticipos y abonos)</label>
                     <div className="flex items-center gap-2 text-xs">
                       <Badge className={`text-[10px] ${normalizeReport(form).status === 'Pagado' ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : normalizeReport(form).status === 'Parcial' ? 'bg-sky-50 text-sky-700 border-sky-100' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>{normalizeReport(form).status === 'Parcial' ? 'Con abonos' : normalizeReport(form).status}</Badge>
-                      <span>Pagado <b className="text-emerald-600">{mxn(paidOf(form))}</b></span><span>Saldo <b className="text-amber-600">{mxn(balanceOf(form))}</b></span>
+                      <span>Pagado <b className="text-emerald-600">{fmtR(form, paidOf(form))}</b></span><span>Saldo <b className="text-amber-600">{fmtR(form, balanceOf(form))}</b></span>
                     </div>
                   </div>
                   {paymentsOf(form).map(p => (
                     <div key={p.id} className="flex items-center justify-between rounded-md bg-white border border-slate-100 px-3 py-1.5 text-sm">
                       <span>{dateLabel(p.date)}{p.note ? <span className="text-slate-400"> · {p.note}</span> : null}</span>
-                      <span className="flex items-center gap-2"><b>{mxn(p.amount)}</b><button type="button" className="text-slate-400 hover:text-red-600" title="Quitar pago" onClick={() => patch({ payments: paymentsOf(form).filter(x => x.id !== p.id), status: 'Pendiente' })}><X size={14} /></button></span>
+                      <span className="flex items-center gap-2"><b>{fmtR(form, p.amount)}</b><button type="button" className="text-slate-400 hover:text-red-600" title="Quitar pago" onClick={() => patch({ payments: paymentsOf(form).filter(x => x.id !== p.id), status: 'Pendiente' })}><X size={14} /></button></span>
                     </div>
                   ))}
                   <div className="flex flex-wrap gap-2">

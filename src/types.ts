@@ -239,6 +239,7 @@ export interface ServiceReport {
   provider: string;
   cobro: number; // puede ser negativo (descuentos / ajustes)
   status: ServiceReportStatus; // se calcula a partir de los abonos
+  currency?: 'MXN' | 'USD'; // moneda del cobro y los pagos (sin tipo de cambio)
   kind?: ServiceReportKind; // Servicio (se cobra / se paga) o movimiento interno (Favor, Compensacion)
   payments?: ServiceReportPayment[]; // abonos pagados al proveedor
   paidDate: string;
