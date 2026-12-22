@@ -807,7 +807,7 @@ export const executeTool = async (ctx: AgentCtx, name: string, a: any): Promise<
       const photos = ph.docs.map((d: any) => d.data()).sort((x: any, y: any) => (x.at || 0) - (y.at || 0)).slice(0, 8);
       const version: 'cliente' | 'interno' | 'recibo' = a.version === 'interno' ? 'interno' : a.version === 'recibo' ? 'recibo' : 'cliente';
       const buf = await buildReportPdfBuffer(normalizeReportDoc(r), photos, version);
-      await ctx.sendPdf(buf, `${folio}${version === 'interno' ? '_interno' : version === 'recibo' ? '_recibo' : ''}.pdf`, `${version === 'recibo' ? 'Recibo' : 'Reporte'} ${folio} de ${r.clientName}${version === 'interno' ? ' (uso interno)' : ''}.`);
+      await ctx.sendPdf(buf, version === 'recibo' ? `Recibo_${String(r.clientName || 'cliente').replace(/[^\w\-]+/g, '_').slice(0, 30)}_${r.date}.pdf` : `${folio}${version === 'interno' ? '_interno' : ''}.pdf`, `${version === 'recibo' ? 'Recibo' : `Reporte ${folio}`} de ${r.clientName}${version === 'interno' ? ' (uso interno)' : ''}.`);
       return { enviado: true, folio, version, instruccion: 'Dile en una linea que ya le mandaste el PDF.' };
     }
 
