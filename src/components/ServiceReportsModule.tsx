@@ -210,7 +210,7 @@ export function ServiceReportsModule({ clients, userName }: Props) {
     finally { setSaving(false); }
   };
 
-  const pdf = async (r: ServiceReport, mode: 'cliente' | 'interno') => {
+  const pdf = async (r: ServiceReport, mode: 'cliente' | 'interno' | 'recibo') => {
     try {
       const ph = !form || isNew || form.id !== r.id ? await fetchReportPhotos(r.id) : photos;
       await buildServiceReportPdf(r, ph, mode);
@@ -408,7 +408,7 @@ export function ServiceReportsModule({ clients, userName }: Props) {
                 )}
               </div>
               <div className="sm:col-span-2 flex flex-wrap justify-end gap-2">
-                {!isNew && <><Button variant="outline" onClick={() => pdf(form, 'cliente')}><FileDown size={14} className="mr-2" />PDF cliente</Button><Button variant="outline" onClick={() => pdf(form, 'interno')}><FileDown size={14} className="mr-2" />PDF interno</Button></>}
+                {!isNew && <><Button variant="outline" onClick={() => pdf(form, 'cliente')}><FileDown size={14} className="mr-2" />PDF cliente</Button><Button variant="outline" onClick={() => pdf(form, 'interno')}><FileDown size={14} className="mr-2" />PDF interno</Button><Button variant="outline" onClick={() => pdf(form, 'recibo')}><FileDown size={14} className="mr-2" />Recibo</Button></>}
                 <Button variant="ghost" onClick={() => setForm(null)}>Cancelar</Button><Button onClick={save} disabled={saving || busyPhoto}>{saving ? 'Guardando...' : 'Guardar reporte'}</Button></div>
             </div>
           )}

@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { LOGO_BASE64 } from './logoBase64.js';
-import { balanceOf, isInternal, paidOf } from './reports.js';
+import { balanceOf, isInternal, paidOf, paymentsOf } from './reports.js';
 
 const mxn = (n: number) => (Number(n) || 0).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
 const dateLabel = (iso: string) => iso ? new Date(`${iso}T12:00:00`).toLocaleDateString('es-MX', { day: '2-digit', month: 'long', year: 'numeric' }) : '-';
@@ -13,7 +13,7 @@ const imageSize = async (b64: string): Promise<{ width: number; height: number }
 const getLogo = async (): Promise<string | null> => `data:image/png;base64,${LOGO_BASE64}`;
 
 // mode 'cliente': sin cobro ni notas internas (para entregar). mode 'interno': con proveedor, cobro y estado (contabilidad).
-export async function buildReportPdfBuffer(r: any, photos: any[], mode: 'cliente' | 'interno'): Promise<Buffer> {
+export async function buildReportPdfBuffer(r: any, photos: any[], mode: 'cliente' | 'interno' | 'recibo'): Promise<Buffer> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
   const W = 215.9, H = 279.4, M = 14, CW = W - M * 2;
   const blue: [number, number, number] = [30, 64, 175], gray: [number, number, number] = [100, 116, 139], dark: [number, number, number] = [15, 23, 42];
@@ -24,7 +24,7 @@ export async function buildReportPdfBuffer(r: any, photos: any[], mode: 'cliente
     const logo = await getLogo();
     if (logo) { try { doc.setFillColor(255, 255, 255); doc.roundedRect(M - 1, 3, 20, 20, 2, 2, 'F'); doc.addImage(logo, 'PNG', M, 4, 18, 18); } catch { /* sin logo */ } }
     doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(15);
-    doc.text('REPORTE DE SERVICIO', M + (logo ? 24 : 0), 13);
+    doc.text(mode === 'recibo' ? 'RECIBO DE SERVICIO / SERVICE RECEIPT' : 'REPORTE DE SERVICIO', M + (logo ? 24 : 0), 13);
     doc.setFontSize(8.5); doc.setFont('helvetica', 'normal'); doc.text('TecnoPatch · Telecomunicaciones, CCTV y redes', M + (logo ? 24 : 0), 19);
     doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.text(r.folio, W - M, 12, { align: 'right' });
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text(dateLabel(r.date), W - M, 19, { align: 'right' });
@@ -60,8 +60,21 @@ export async function buildReportPdfBuffer(r: any, photos: any[], mode: 'cliente
     y += 17;
   }
 
+  if (mode === 'recibo') {
+    const pays = paymentsOf(r); const total = Number(r.cobro) || 0; const paid = paidOf(r); const bal = balanceOf(r);
+    await ensure(40 + pays.length * 6); section('Pago / Payment');
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); doc.setTextColor(...gray);
+    doc.text('FECHA / DATE', M, y); doc.text('CONCEPTO / DESCRIPTION', M + 40, y); doc.text('MONTO / AMOUNT', W - M, y, { align: 'right' }); y += 5;
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(...dark);
+    for (const p of pays) { await ensure(7); doc.text(dateLabel(p.date), M, y); doc.text(p.note || 'Pago / Payment', M + 40, y); doc.text(mxn(p.amount), W - M, y, { align: 'right' }); y += 5.5; }
+    if (!pays.length) { doc.text('Sin pagos registrados / No payments recorded', M, y); y += 5.5; }
+    y += 1; doc.setDrawColor(226, 232, 240); doc.line(M, y, W - M, y); y += 6;
+    const row = (l: string, v: string, bold = false) => { doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(bold ? 11 : 9.5); doc.setTextColor(...dark); doc.text(l, W - M - 62, y); doc.text(v, W - M, y, { align: 'right' }); y += bold ? 7 : 5.5; };
+    row('Total del servicio / Total', mxn(total)); row('Pagado / Paid', mxn(paid)); row(bal <= 0.004 ? 'PAGADO / PAID IN FULL' : 'Saldo / Balance due', bal <= 0.004 ? mxn(0) : mxn(bal), true);
+    y += 3;
+  }
   if (r.description?.trim()) {
-    await ensure(24); section('Descripcion del trabajo');
+    await ensure(24); section(mode === 'recibo' ? 'Descripcion del trabajo / Work performed' : 'Descripcion del trabajo');
     doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(...dark);
     for (const line of doc.splitTextToSize(r.description.trim(), CW) as string[]) { await ensure(6); doc.text(line, M, y); y += 5; }
     y += 3;
@@ -73,7 +86,7 @@ export async function buildReportPdfBuffer(r: any, photos: any[], mode: 'cliente
     y += 3;
   }
 
-  if (photos.length) {
+  if (photos.length && mode !== 'recibo') {
     await ensure(60); section(`Evidencia fotografica (${photos.length})`);
     const cw = (CW - 6) / 2, ch = 62;
     for (let i = 0; i < photos.length; i += 2) {
@@ -92,6 +105,12 @@ export async function buildReportPdfBuffer(r: any, photos: any[], mode: 'cliente
     }
   }
 
+  if (mode === 'recibo') {
+    await ensure(30); y += 2;
+    doc.setFont('helvetica', 'italic'); doc.setFontSize(8.5); doc.setTextColor(...gray);
+    for (const t of ['Este documento es un comprobante de servicio y pago; no es una factura fiscal (CFDI).', 'This document is a receipt of service and payment; it is not a tax invoice.']) { doc.text(t, M, y); y += 4.5; }
+    y += 4;
+  }
   // Firmas
   await ensure(46); y += 4; section('Conformidad');
   const colW = CW / 2 - 6, sy = y + 20;
@@ -108,7 +127,7 @@ export async function buildReportPdfBuffer(r: any, photos: any[], mode: 'cliente
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i++) {
     doc.setPage(i); doc.setFontSize(7.5); doc.setTextColor(...gray);
-    doc.text(`${r.folio} · ${mode === 'interno' ? 'Uso interno' : 'TecnoPatch'}`, M, H - 8); doc.text(`Pagina ${i} de ${pages}`, W - M, H - 8, { align: 'right' });
+    doc.text(`${r.folio} · ${mode === 'interno' ? 'Uso interno' : mode === 'recibo' ? 'Recibo / Receipt · TecnoPatch' : 'TecnoPatch'}`, M, H - 8); doc.text(`Pagina ${i} de ${pages}`, W - M, H - 8, { align: 'right' });
   }
   return Buffer.from(doc.output('arraybuffer'));
 }

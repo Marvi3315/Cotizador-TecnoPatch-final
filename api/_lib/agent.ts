@@ -274,7 +274,7 @@ export const TOOLS: any[] = [
   { type: 'function', function: { name: 'modificar_reporte', description: 'Cambia un reporte EXISTENTE (cobro, estado, fecha, cliente, servicio, descripcion, cantidad, proveedor). NO aplica: pide "si" al vendedor (luego confirmar_accion). Usa folio (REP-0007) o, si no lo dan, el ultimo reporte creado.', parameters: { type: 'object', properties: { folio: { type: 'string' }, cliente: { type: 'string' }, servicio: { type: 'string' }, descripcion: { type: 'string' }, cantidad: { type: 'number' }, unidad: { type: 'string' }, proveedor: { type: 'string' }, cobro: { type: 'number' }, fecha: { type: 'string' }, estado: { type: 'string', enum: ['Pendiente', 'Pagado'], description: 'Pagado = liquida el saldo; Pendiente = borra los abonos' }, tipo: { type: 'string', enum: ['Servicio', 'Favor', 'Compensación'] }, notas: { type: 'string' } } } } },
   { type: 'function', function: { name: 'marcar_reportes_pagados', description: 'Marca como Pagado los reportes PENDIENTES de un proveedor (y mes opcional, o una lista de folios). NO aplica: muestra cuantos y el total, y pide "si" (luego confirmar_accion).', parameters: { type: 'object', properties: { proveedor: { type: 'string' }, mes: { type: 'string', description: 'YYYY-MM' }, folios: { type: 'array', items: { type: 'string' } } } } } },
   { type: 'function', function: { name: 'registrar_pago_reporte', description: 'Registra un ANTICIPO o ABONO pagado al proveedor en un reporte existente (pagos parciales). NO aplica: muestra cuanto llevaba, el abono y el saldo que queda, y pide "si" (luego confirmar_accion). Usa folio o, si no lo dan, el ultimo reporte creado.', parameters: { type: 'object', properties: { folio: { type: 'string' }, monto: { type: 'number', description: 'MXN pagados' }, fecha: { type: 'string', description: 'YYYY-MM-DD; por defecto hoy' }, nota: { type: 'string' } }, required: ['monto'] } } },
-  { type: 'function', function: { name: 'enviar_pdf_reporte', description: 'Manda por WhatsApp el PDF de un reporte de servicio (con fotos, firma y datos). version cliente (default, sin cobros) o interno (con proveedor, cobro, pagado y saldo). Usa folio o el ultimo reporte creado.', parameters: { type: 'object', properties: { folio: { type: 'string' }, version: { type: 'string', enum: ['cliente', 'interno'] } } } } },
+  { type: 'function', function: { name: 'enviar_pdf_reporte', description: 'Manda por WhatsApp el PDF de un reporte de servicio (con fotos, firma y datos). version cliente (default, sin cobros), interno (con proveedor, cobro, pagado y saldo) o recibo (recibo/nota de servicio bilingue ingles-espanol con pagos, NO es factura; para clientes que no piden factura). Usa folio o el ultimo reporte creado.', parameters: { type: 'object', properties: { folio: { type: 'string' }, version: { type: 'string', enum: ['cliente', 'interno', 'recibo'] } } } } },
   { type: 'function', function: { name: 'eliminar_reporte', description: 'Elimina un reporte de servicio (y sus fotos). Sirve para borrar duplicados o pruebas. NO aplica: pide "si" al vendedor (luego confirmar_accion). Usa folio (REP-0007) o, si no lo dan, el ultimo reporte creado.', parameters: { type: 'object', properties: { folio: { type: 'string' } } } } }
 ];
 
@@ -803,9 +803,9 @@ export const executeTool = async (ctx: AgentCtx, name: string, a: any): Promise<
       const r = snap.data();
       const ph = await db.collection('serviceReportPhotos').where('reportId', '==', folio).get();
       const photos = ph.docs.map((d: any) => d.data()).sort((x: any, y: any) => (x.at || 0) - (y.at || 0)).slice(0, 8);
-      const version = a.version === 'interno' ? 'interno' : 'cliente';
+      const version: 'cliente' | 'interno' | 'recibo' = a.version === 'interno' ? 'interno' : a.version === 'recibo' ? 'recibo' : 'cliente';
       const buf = await buildReportPdfBuffer(normalizeReportDoc(r), photos, version);
-      await ctx.sendPdf(buf, `${folio}${version === 'interno' ? '_interno' : ''}.pdf`, `Reporte ${folio} de ${r.clientName}${version === 'interno' ? ' (uso interno)' : ''}.`);
+      await ctx.sendPdf(buf, `${folio}${version === 'interno' ? '_interno' : version === 'recibo' ? '_recibo' : ''}.pdf`, `${version === 'recibo' ? 'Recibo' : 'Reporte'} ${folio} de ${r.clientName}${version === 'interno' ? ' (uso interno)' : ''}.`);
       return { enviado: true, folio, version, instruccion: 'Dile en una linea que ya le mandaste el PDF.' };
     }
 
@@ -932,7 +932,7 @@ REPORTES DE SERVICIO (trabajos ya hechos por proveedores como Felipe; sirven par
 - Pagos al proveedor: el reporte nace Pendiente. Si dicen que ya pagaron todo, estado Pagado; si dejaron un anticipo, pasa anticipo con el monto. Abonos posteriores ("le di 200 a Felipe del REP-0003") con registrar_pago_reporte (muestra el saldo que queda y pide "si").
 - Tras registrar, confirma corto y dile que puede mandar las fotos del trabajo ahora mismo y las agregas al reporte.
 - Consultas ("cuanto le debo a Felipe", "reportes de noviembre") con ver_reportes (dice cobro total, pagado y saldo por pagar). Cambios con modificar_reporte, borrar con eliminar_reporte (si lo piden: duplicados o pruebas) y liquidar muchos con marcar_reportes_pagados: piden "si" antes de aplicar.
-- Si piden el PDF de un reporte ("mandame el PDF del REP-0007"), usa enviar_pdf_reporte (version cliente por defecto; interno solo si lo piden o hablan de cobros/contabilidad).
+- Si piden el PDF de un reporte ("mandame el PDF del REP-0007"), usa enviar_pdf_reporte (version cliente por defecto; interno solo si lo piden o hablan de cobros/contabilidad; recibo si piden recibo, nota de servicio o comprobante de pago, sobre todo para clientes que no requieren factura).
 - Un reporte NO es una cotizacion ni una cita: no los mezcles.
 
 IMAGENES/PDFS llegan como texto entre corchetes: extrae partidas y arma el borrador. No copies m2 salvo que lo pidan. Si los precios ya traen IVA, pregunta.
